@@ -1,5 +1,14 @@
 # AICLI 项目规则
 
+## 做什么之前先读哪份
+
+| 做什么 | 先读哪份 |
+| --- | --- |
+| 用 Profile、启动、更新、卸载或排障 | `docs/user/README.md` |
+| 从上层 AI 调用可接续的 machine run | `docs/user/MACHINE-RUN.md` |
+| 核模型适配、兼容和验收 | `docs/compatibility/VERIFIED-COMPATIBILITY.md` |
+| 改产品边界、连接方式或跨模块实现 | `docs/maintainer/项目设计与实施归档.md` |
+
 ## 范围与事实源
 
 - 只支持 Windows 11 x64、PowerShell 7；保留原生 Codex、Claude Code、Qwen Code、OpenCode 与官方 Rust Open Interpreter 的交互，不做另一套 GUI、PTY、Agent 或通用聊天历史库，不汉化上游本体。
