@@ -20,8 +20,8 @@
                 $live.records.Count | Should -Be 2
                 @($live.records.label) | Should -Contain 'privateName'
                 $stableLabel = ($live.public_records | Where-Object version -eq '0.0.1').label
-                $stableLabel | Should -Match '^配置 [a-f0-9]{12}$'
-                ($live.public_records | ConvertTo-Json) | Should -Not -Match 'privateName|never-export|profile'
+                $stableLabel | Should -Be 'privateName'
+                ($live.public_records | ConvertTo-Json) | Should -Not -Match 'never-export|"profile"'
                 $old.productVersion = Get-AiCliVersion
                 Write-AiCliJsonFile $paths.SettingsFile @{ verification=@{ privateName=$old } }
                 $null = Invoke-AiCli -Tokens @('help') -DataRoot $Root

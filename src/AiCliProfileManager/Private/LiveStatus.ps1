@@ -10,13 +10,17 @@ function Write-AiCliLiveJson {
 }
 
 function Update-AiCliLiveStatus {
-    param([string]$SourceRoot, [string]$InstalledRoot, [string]$OutputRoot)
+    param([string]$SourceRoot, [string]$InstalledRoot, [string]$OutputRoot, [switch]$ExportOnly)
     $paths = Get-AiCliAppPaths
     $configPath = Join-Path $paths.LocalRoot 'live-source.json'
-    if (-not $SourceRoot -and -not (Test-Path -LiteralPath $configPath)) { return }
-    if ($SourceRoot) { Write-AiCliLiveJson -Path $configPath -Value @{ source = $SourceRoot; output = $(if ($OutputRoot) { $OutputRoot } else { $paths.LocalRoot }) } }
-    $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
-    $SourceRoot = $config.source; $OutputRoot = $config.output
+    if ($ExportOnly) {
+        if (-not $SourceRoot -or -not $OutputRoot) { throw 'ExportOnly requires SourceRoot and OutputRoot.' }
+    } else {
+        if (-not $SourceRoot -and -not (Test-Path -LiteralPath $configPath)) { return }
+        if ($SourceRoot) { Write-AiCliLiveJson -Path $configPath -Value @{ source = $SourceRoot; output = $(if ($OutputRoot) { $OutputRoot } else { $paths.LocalRoot }) } }
+        $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+        $SourceRoot = $config.source; $OutputRoot = $config.output
+    }
     $now = [DateTimeOffset]::UtcNow
     $at = $now.ToString('o')
     $settings = if (Test-Path -LiteralPath $paths.SettingsFile) { Get-Content -LiteralPath $paths.SettingsFile -Raw | ConvertFrom-Json -AsHashtable -DateKind String } else { @{} }
@@ -28,7 +32,11 @@ function Update-AiCliLiveStatus {
             version = $r.productVersion; text_pass = ($r['textPass'] -is [bool] -and $r['textPass']); agent_pass = ($r['agentPass'] -is [bool] -and $r['agentPass'])
             state_text = $(switch ($r.result) { pass { '通过' } fail { '未通过' } limited { '有限制' } default { '未记录状态' } }) }
     } | Sort-Object { [DateTimeOffset]::Parse($_.at) } -Descending)
-    $publicRows = @($rows | ForEach-Object { $r = [ordered]@{ label = '配置 ' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($_.profile))).Substring(0,12).ToLowerInvariant() }; foreach ($k in $_.Keys) { if ($k -notin @('profile','label')) { $r[$k] = $_[$k] } }; $r })
+    $publicRows = @($rows | ForEach-Object {
+        $row = [ordered]@{}
+        foreach ($key in $_.Keys) { if ($key -ne 'profile') { $row[$key] = $_[$key] } }
+        $row
+    })
     if (-not $InstalledRoot) {
         $installed = Get-Module -ListAvailable AiCliProfileManager | Sort-Object Version -Descending | Select-Object -First 1
         if ($installed) { $InstalledRoot = Split-Path -Parent $installed.Path }
@@ -37,17 +45,27 @@ function Update-AiCliLiveStatus {
     $files = @(git -C $SourceRoot ls-files --cached --others --exclude-standard -- 'src/AiCliProfileManager')
     if ($LASTEXITCODE -ne 0) { throw '无法读取项目源文件清单' }
     $matched = 0
+    $different = [Collections.Generic.List[object]]::new()
     foreach ($f in $files) {
-        $target = if ($InstalledRoot) { Join-Path $InstalledRoot $f.Substring('src/AiCliProfileManager/'.Length) } else { $null }
-        if ($target -and (Test-Path -LiteralPath $target -PathType Leaf) -and
-            (Get-FileHash -LiteralPath (Join-Path $SourceRoot $f)).Hash -eq (Get-FileHash -LiteralPath $target).Hash) { $matched++ }
+        $relative = $f.Substring('src/AiCliProfileManager/'.Length)
+        if (-not $InstalledRoot) { continue }
+        $target = Join-Path $InstalledRoot $relative
+        if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+            $different.Add(@{ name = $relative; state = 'missing' })
+        } elseif ((Get-FileHash -LiteralPath (Join-Path $SourceRoot $f)).Hash -ne (Get-FileHash -LiteralPath $target).Hash) {
+            $different.Add(@{ name = $relative; state = 'changed' })
+        } else { $matched++ }
     }
     $agents = @($rows | Where-Object level -eq 'agent')
     $text = @($rows | Where-Object text_pass)
     $passed = @($agents | Where-Object agent_pass)
     $current = @($passed | Where-Object version -eq $version)
     $summary = '{0} 个历史测试过的配置：最后一次回话通过 {1} 个；做过实战的 {2} 个里通过 {3} 个' -f $rows.Count,$text.Count,$agents.Count,$passed.Count
-    $profiles = if (Test-Path -LiteralPath $paths.ProfilesDir) { @(Get-ChildItem -LiteralPath $paths.ProfilesDir -Filter '*.json' -File).Count } else { 0 }
+    $profileNames = @(if (Test-Path -LiteralPath $paths.ProfilesDir) {
+        Get-ChildItem -LiteralPath $paths.ProfilesDir -Filter '*.json' -File | Select-Object -ExpandProperty BaseName
+    })
+    $profiles = $profileNames.Count
+    $localRows = @($rows | Where-Object { $_.profile -in $profileNames })
     $displayTime = { param($t,$format='MM-dd HH:mm') [DateTimeOffset]::Parse($t).ToOffset([TimeSpan]::FromHours(8)).ToString($format) }
     $latestAgentTime = if ($agents.Count) { & $displayTime $agents[0].at }
     $latestAgentSameVersion = $agents.Count -gt 0 -and $agents[0].version -eq $version
@@ -68,10 +86,26 @@ function Update-AiCliLiveStatus {
         $metrics.latest_agent_explanation_text = if ($latestAgentSameVersion) { '同版本，身份有效性未复核' } else { '当时还是旧版本' }
     }
     if (-not $known) { foreach ($k in @('results','current_agent','tested7','tested30')) { $metrics[$k] = $null } }
+    if ($known) {
+        $metrics.profile_evidence = @{
+            profiles = $profiles; recorded = $localRows.Count
+            text_passed = @($localRows | Where-Object text_pass).Count
+            agent_tested = @($localRows | Where-Object level -eq 'agent').Count
+            agent_passed = @($localRows | Where-Object agent_pass).Count
+            version_agent_tested = $(if ($version) { @($agents | Where-Object version -eq $version).Count } else { $null })
+            history = @{ tested = $rows.Count; text_passed = $text.Count; agent_tested = $agents.Count; agent_passed = $passed.Count }
+        }
+    }
+    $metrics.install_details = @{ version = $version; matched_files = $matched; source_files = $files.Count; different_files = $different.ToArray() }
     $bridgePath = Join-Path $paths.LocalRoot 'desktop/state.json'
     if (Test-Path -LiteralPath $bridgePath) {
         $bridge = Get-Content -LiteralPath $bridgePath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
         $metrics.bridge_installed = & $displayTime $bridge.updatedUtc 'MM-dd HH:mm:ss'
+        if ($bridge.executable -and (Test-Path -LiteralPath $bridge.executable -PathType Leaf)) {
+            $exe = Get-Item -LiteralPath $bridge.executable
+            $running = @(Get-Process -Name $exe.BaseName -ErrorAction SilentlyContinue | Where-Object Path -eq $exe.FullName)
+            $metrics.install_details.bridge = @{ version = $exe.VersionInfo.ProductVersion; running_processes = $running.Count }
+        }
     }
     $reportPath = Join-Path $OutputRoot 'live-tests.json'
     $report = @{ v = 1; scope = '每个配置只保留最后一次测试；不是累计次数或当前可用性'; records = $rows }
