@@ -239,7 +239,7 @@ aicli profile remove qwen-work
 
 只配置引用不证明密码库已有可用 key。`profile show`、列表和 `doctor` 明确显示“引用已配置，密钥未验证”；真实调用成功才构成可用证据。桌面 auth.command 刷新间隔为 0，每轮可能重新解开密码库，验收应跑两轮并记录耗时。
 
-这三家厂商的本机交付允许明文返回到当前用户调用进程链上的上级进程。撤销 Claude/Codex 的桌面主体不能禁用普通终端取这三把 key；关闭这项能力要撤销受信设备或删除厂商登记，已交出的明文不能撤回。现有主体撤销还会推进共享撤销 epoch，使旧受信设备封套暂时返回 `trusted_device_unlock_rebind_required`；这不等于为原生交付建立了按主体的权限隔离。合法重绑受信设备后，该路径仍不检查被撤销的桌面主体。本次未放宽这个 epoch 校验。官方主机检查不按 API 路径限制合法用法；持钥传输默认校验 TLS、不跟随跳转，原生客户端获得 Key 后由客户端负责后续网络行为。
+撤销 Claude 或 Codex 的桌面授权后，普通终端取 Key 时可能提示需要重新绑定受信设备。重绑后，普通终端仍可取用 Qwen、GLM 和 DeepSeek 的 Key。要停止普通终端今后取用，请在密码中心撤销受信设备，或删除对应厂商的登记。已经交出的 Key 无法收回。技术细节见[密码中心的厂商交付合同（需仓库访问权限）](https://github.com/wlyaaaaa/PasswordCenter/blob/main/docs/contracts/passwordcenter.vendor-api.md#已接入的本机消费者原生交付)。
 
 旧 Claude Code DeepSeek 内置 Profile 已退役。Claude 的第三方上下文窗口只接受当前 Profile 显式声明的 modelMetadata；未知或自定义模型不猜测容量，且 AICLI 不设置会提前压缩的 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`，也不默认禁用自动/手动压缩。
 
