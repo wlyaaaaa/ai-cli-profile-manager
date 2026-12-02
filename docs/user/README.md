@@ -14,6 +14,9 @@
 4. 《[沙箱化 machine run](MACHINE-RUN.md)》
    供上层 AI 使用的 stdin/JSON 协议、本机四智能体 Profile、沙箱和能力边界。
 
+5. 《[Codex 桌面本地模型](<./Codex 桌面本地模型.md>)》
+   安装、启动排障和桌面桥在原会话中的暂时故障自动重试。
+
 当前版本看[项目首页](../../README.md)，当前用法和验证范围看本目录 Markdown。`0.3.18` 引入的 exact Codex/OpenCode Profile、MAX 映射、受管搜索、可恢复 machine run 和显式 Agent Live 验收属于发布历史。存量厂商接入的原生交付、受信设备撤销和旧桥兼容按 PasswordCenter 的厂商交付合同核对。根目录 PDF 发布时从同一提交的 Markdown 重新生成并逐页渲染验收：
 
 - `AI CLI Profile Manager 使用手册.pdf`
