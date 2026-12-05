@@ -225,7 +225,9 @@ internal static class Program
                 if (arg == "--") break;
                 var equals = arg.IndexOf('=');
                 var option = equals >= 0 ? arg[..equals] : arg;
-                if (option == "--print-startup-config") { startupCommand = true; return false; }
+                // Since 26.1201 the desktop reads org policy through a short stdio session
+                // (`app-server --startup-oauth ...`); it needs no AICLI models and must finish in 30 s.
+                if (option is "--print-startup-config" or "--startup-oauth") { startupCommand = true; return false; }
                 if (option == "--listen") hasListen = true;
                 if (equals < 0 && (ValueOptions.Contains(option) ||
                     option is "--startup-client-info" or "--listen")) index++;
