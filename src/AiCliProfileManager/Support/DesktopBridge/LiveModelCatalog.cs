@@ -15,6 +15,7 @@ internal sealed class LiveModelCatalog
     private readonly Dictionary<string, Snapshot> snapshots = new(StringComparer.Ordinal);
     private readonly Queue<string> snapshotOrder = new();
     private Snapshot? current;
+    private JsonArray? advertisedOfficial;
     private DateTimeOffset refreshAfter = DateTimeOffset.UtcNow + RefreshInterval;
     private string sourceStamp;
     private sealed record Snapshot(string Id, JsonObject Result, JsonObject[] Models);
@@ -22,6 +23,7 @@ internal sealed class LiveModelCatalog
     public LiveModelCatalog(JsonObject plan)
     {
         startupPlan = (JsonObject)plan.DeepClone();
+        advertisedOfficial = startupPlan["upstreamModels"] as JsonArray;
         sourceStamp = GetSourceStamp();
     }
 
@@ -73,21 +75,23 @@ internal sealed class LiveModelCatalog
                 timeout.CancelAfter(RefreshTimeout);
                 try
                 {
-                    var fresh = await DesktopPlan.ReloadAsync(timeout.Token).ConfigureAwait(false);
-                    if (fresh.Json["upstreamModels"] is not JsonArray official || official.Count == 0 ||
-                        !string.Equals(fresh.Json["codexHome"]?.GetValue<string>(),
+                    var fresh = await DesktopPlan.ReloadCatalogAsync(startupPlan, timeout.Token).ConfigureAwait(false);
+                    if (fresh["upstreamModels"] is not JsonArray official || official.Count == 0 ||
+                        !string.Equals(fresh["codexHome"]?.GetValue<string>(),
                             startupPlan["codexHome"]?.GetValue<string>(), StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException("No valid official catalog was returned.");
 
-                    var candidate = (JsonObject)fresh.Json.DeepClone();
-                    // A missing/empty/changed local profile in a discovery result
-                    // must never remove or re-route a model in this running bridge.
-                    candidate["models"] = startupPlan["models"]!.DeepClone();
-                    candidate["legacyModels"] = startupPlan["legacyModels"]?.DeepClone();
-                    var converter = new ModelRouter(candidate); // validates ID collisions
-                    var result = await ConvertWithNativeEngineAsync(candidate,
-                        converter.StartupCatalogPath!, timeout.Token).ConfigureAwait(false);
-                    current = Save(result);
+                    if (!JsonNode.DeepEquals(official, advertisedOfficial))
+                    {
+                        // Preserve both the running engine and all startup routing.
+                        var candidate = (JsonObject)startupPlan.DeepClone();
+                        candidate["upstreamModels"] = official.DeepClone();
+                        var converter = new ModelRouter(candidate); // validates ID collisions
+                        var result = await ConvertWithNativeEngineAsync(candidate,
+                            converter.StartupCatalogPath!, timeout.Token).ConfigureAwait(false);
+                        current = Save(result);
+                        advertisedOfficial = official;
+                    }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception ex)

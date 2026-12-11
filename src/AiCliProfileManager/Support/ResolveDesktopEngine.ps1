@@ -154,12 +154,14 @@ function New-AiCliDesktopEngineResult {
         [Parameter(Mandatory)][string]$FileName,
         [Parameter(Mandatory)][string]$Resolution,
         [string]$ContentHash,
-        [string]$PackageFullName
+        [string]$PackageFullName,
+        [semver]$Version
     )
 
     return [pscustomobject]@{
         FileName       = [IO.Path]::GetFullPath($FileName)
         PrefixArgs     = @()
+        Version        = $Version
         Kind           = 'desktop-codex'
         Resolution     = $Resolution
         ContentHash    = $ContentHash
@@ -181,6 +183,7 @@ function Get-AiCliDesktopEngineFallback {
         return [pscustomobject]@{
             FileName        = [IO.Path]::GetFullPath([string]$resolved.FileName)
             PrefixArgs      = @($resolved.PrefixArgs | ForEach-Object { [string]$_ })
+            Version         = $null
             Kind            = 'desktop-fallback'
             Resolution      = 'fallback'
             ContentHash     = $null
@@ -547,7 +550,7 @@ function Resolve-AiCliDesktopEngine {
                 -FileName $current.FileName `
                 -Resolution $resolution `
                 -ContentHash $current.Hash `
-                -PackageFullName ([string]$package.PackageFullName)
+                -PackageFullName ([string]$package.PackageFullName) -Version $current.Version
             Remove-AiCliObsoleteUpstreamCache -Result $result -Package $package -SourceHash $sourceHash -PackageName $PackageName
             return $result
         }
@@ -559,7 +562,7 @@ function Resolve-AiCliDesktopEngine {
 
     if ($null -ne $active) {
         $result = New-AiCliDesktopEngineResult -FileName $active.FileName -Resolution $active.Resolution `
-            -ContentHash $active.Hash -PackageFullName ([string]$package.PackageFullName)
+            -ContentHash $active.Hash -PackageFullName ([string]$package.PackageFullName) -Version $active.Version
         Remove-AiCliObsoleteUpstreamCache -Result $result -Package $package -SourceHash $sourceHash -PackageName $PackageName
         return $result
     }
@@ -569,7 +572,7 @@ function Resolve-AiCliDesktopEngine {
             -VerifiedSourceVersion $sourceVersion
     }
     $result = New-AiCliDesktopEngineResult -FileName $staged.FileName -Resolution 'aicli-upstream-cache' `
-        -ContentHash $sourceHash -PackageFullName ([string]$package.PackageFullName)
+        -ContentHash $sourceHash -PackageFullName ([string]$package.PackageFullName) -Version $staged.Version
     Remove-AiCliObsoleteUpstreamCache -Result $result -Package $package -SourceHash $sourceHash -PackageName $PackageName
     return $result
 }

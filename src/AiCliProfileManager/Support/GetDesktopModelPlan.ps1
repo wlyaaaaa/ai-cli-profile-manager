@@ -5,6 +5,8 @@ param(
     [string[]]$CloudProfileId = @(),
     [string]$ModulePath = (Join-Path $PSScriptRoot '..\AiCliProfileManager.psd1'),
     [switch]$UpstreamOnly,
+    [switch]$ReadCatalog,
+    [string]$ExpectedCatalogVersion,
     [string]$ResolveModel,
     [string]$Effort
 )
@@ -19,6 +21,29 @@ if (-not (Test-Path -LiteralPath $ModulePath) -and -not $PSBoundParameters.Conta
     $ModulePath = 'AiCliProfileManager'
 }
 $module = Import-Module -Name $ModulePath -Force -PassThru
+function Read-DesktopOfficialCatalog([string]$CodexHome, [string]$ClientVersion) {
+    $cachePath = Join-Path $CodexHome 'models_cache.json'
+    $cacheFile = Get-Item -LiteralPath $cachePath -Force
+    if ($cacheFile.Length -lt 2 -or $cacheFile.Length -gt 16777216) { throw 'Invalid official catalog cache size.' }
+    $cache = Get-Content -LiteralPath $cachePath -Raw -Encoding utf8 | ConvertFrom-Json -Depth 100 -DateKind String
+    $fetchedAt = [DateTimeOffset]::Parse([string]$cache.fetched_at, [Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::RoundtripKind)
+    if ([string]::IsNullOrWhiteSpace([string]$cache.etag) -or
+        [string]::IsNullOrWhiteSpace([string]$cache.client_version) -or
+        ($ClientVersion -and $cache.client_version -cne $ClientVersion) -or
+        $fetchedAt -gt [DateTimeOffset]::UtcNow.AddMinutes(5) -or
+        -not $cache.models) { throw 'No verifiable online model catalog was returned.' }
+    & $module {
+        param($Models)
+        (Update-AiCliCatalogModelRouting -Catalog @{ models = $Models }).models
+    } @($cache.models)
+}
+if ($ReadCatalog) {
+    $homePath = & $module { Get-AiCliCodexHome }
+    @{ codexHome = $homePath; upstreamModels = @(Read-DesktopOfficialCatalog $homePath $ExpectedCatalogVersion) } |
+        ConvertTo-Json -Depth 100 -Compress
+    return
+}
 if ($ResolveModel) {
     & $module { param($Model,$Level) Resolve-AiCliModelSelection -Model $Model -Effort $Level } $ResolveModel $Effort | ConvertTo-Json -Depth 20 -Compress
     return
@@ -192,6 +217,8 @@ $plan = & $module {
     . $EngineResolver
     $upstream = Resolve-AiCliDesktopEngine
     if ($null -eq $upstream) { throw 'The installed Codex engine could not be resolved.' }
+    # Codex stores only major.minor.patch in the official cache, including for prereleases.
+    $catalogVersion = if ($null -ne $upstream.Version) { '{0}.{1}.{2}' -f $upstream.Version.Major, $upstream.Version.Minor, $upstream.Version.Patch }
     foreach ($entry in $entries) {
         if ($entry.kind -eq 'cloud') { $entry.provider.auth.args += @('-ClientPath', [string]$upstream.FileName) }
     }
@@ -200,6 +227,7 @@ $plan = & $module {
         codexHome = $codexHome
         upstreamFileName = [string]$upstream.FileName
         upstreamPrefixArgs = @($upstream.PrefixArgs)
+        catalogVersion = $catalogVersion
         models = @($entries)
         legacyModels = @($legacyModels)
     }
@@ -211,31 +239,17 @@ if (-not $UpstreamOnly) {
     # The native online cache (etag + fetched_at) is the authoritative result.
     # No official model IDs are embedded here.
     $officialModels = $null
-    $cachePath = Join-Path $plan.codexHome 'models_cache.json'
-    $refreshEngine = & $module {
-        $candidate = Resolve-AiCliLaunchExecutable -Name 'codex' -PreferNpmCodex
-        if ($null -eq $candidate -or [string]::IsNullOrWhiteSpace([string]$candidate.FileName)) { return $null }
-        [pscustomobject]@{
-            FileName = [string]$candidate.FileName
-            PrefixArgs = @($candidate.PrefixArgs | ForEach-Object { [string]$_ })
-        }
-    }
-    if ($null -eq $refreshEngine) {
-        $refreshEngine = [pscustomobject]@{
-            FileName = [string]$plan.upstreamFileName
-            PrefixArgs = @($plan.upstreamPrefixArgs | ForEach-Object { [string]$_ })
-        }
-    }
     for ($attempt = 0; $attempt -lt 3; $attempt++) {
         $start = [Diagnostics.ProcessStartInfo]::new()
-        $start.FileName = $refreshEngine.FileName
+        $start.FileName = $plan.upstreamFileName
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
         $start.RedirectStandardOutput = $true
         $start.RedirectStandardError = $true
         $start.StandardOutputEncoding = $utf8
         $start.StandardErrorEncoding = $utf8
-        foreach ($arg in $refreshEngine.PrefixArgs) { $start.ArgumentList.Add([string]$arg) }
+        $start.Environment['CODEX_HOME'] = $plan.codexHome
+        foreach ($arg in $plan.upstreamPrefixArgs) { $start.ArgumentList.Add([string]$arg) }
         $start.ArgumentList.Add('debug')
         $start.ArgumentList.Add('models')
         $process = [Diagnostics.Process]::Start($start)
@@ -249,24 +263,8 @@ if (-not $UpstreamOnly) {
             }
             if ($process.ExitCode -ne 0) { continue }
             [void]$outputTask.GetAwaiter().GetResult()
-            if (-not (Test-Path -LiteralPath $cachePath -PathType Leaf)) { continue }
             try {
-                $cacheFile = Get-Item -LiteralPath $cachePath -Force
-                if ($cacheFile.Length -lt 2 -or $cacheFile.Length -gt 16777216) { continue }
-                $cache = Get-Content -LiteralPath $cachePath -Raw -Encoding utf8 |
-                    ConvertFrom-Json -Depth 100 -DateKind String
-                $fetchedAt = [DateTimeOffset]::Parse(
-                    [string]$cache.fetched_at,
-                    [Globalization.CultureInfo]::InvariantCulture,
-                    [Globalization.DateTimeStyles]::RoundtripKind
-                )
-                if ([string]::IsNullOrWhiteSpace([string]$cache.etag) -or
-                    [string]::IsNullOrWhiteSpace([string]$cache.client_version) -or
-                    $fetchedAt -gt [DateTimeOffset]::UtcNow.AddMinutes(5) -or
-                    @($cache.models).Count -eq 0) {
-                    continue
-                }
-                $officialModels = @($cache.models)
+                $officialModels = @(Read-DesktopOfficialCatalog $plan.codexHome $plan.catalogVersion)
                 break
             } catch { continue }
         } finally { $process.Dispose() }
@@ -275,9 +273,6 @@ if (-not $UpstreamOnly) {
     if ($null -eq $officialModels) {
         throw 'The original Codex engine did not provide a verifiable online model catalog cache.'
     }
-    $plan['upstreamModels'] = @(& $module {
-        param($Models)
-        (Update-AiCliCatalogModelRouting -Catalog @{ models = $Models }).models
-    } -Models $officialModels)
+    $plan['upstreamModels'] = $officialModels
 }
 $plan | ConvertTo-Json -Depth 100 -Compress

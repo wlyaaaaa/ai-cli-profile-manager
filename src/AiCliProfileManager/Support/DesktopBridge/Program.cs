@@ -329,13 +329,22 @@ internal sealed class DesktopPlan
         return Parse(await ExportPlanAsync(scriptPath, upstreamOnly).ConfigureAwait(false));
     }
 
-    public static async Task<DesktopPlan> ReloadAsync(CancellationToken cancellationToken)
+    public static async Task<JsonObject> ReloadCatalogAsync(JsonObject startupPlan, CancellationToken cancellationToken)
     {
         var fixture = Environment.GetEnvironmentVariable(Program.PlanFixtureEnvironmentVariable);
         if (!string.IsNullOrWhiteSpace(fixture))
-            return Parse(await File.ReadAllTextAsync(fixture, cancellationToken).ConfigureAwait(false));
+            return Parse(await File.ReadAllTextAsync(fixture, cancellationToken).ConfigureAwait(false)).Json;
+
+        // Reuse the exact engine already selected at startup, never a fresh
+        // resolver result (which can pick up an intervening engine update).
+        var home = startupPlan["codexHome"]!.GetValue<string>();
+        using var process = Program.CreateProcess(startupPlan, ["debug", "models"], redirect: true);
+        process.StartInfo.Environment["CODEX_HOME"] = home;
+        await CaptureAsync(process, TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "GetDesktopModelPlan.ps1"));
-        return Parse(await ExportPlanAsync(script, false, cancellationToken).ConfigureAwait(false));
+        return JsonNode.Parse(await ExportPlanAsync(script, false, cancellationToken, catalogHome: home,
+                catalogVersion: startupPlan["catalogVersion"]?.GetValue<string>())
+            .ConfigureAwait(false))?.AsObject() ?? throw new InvalidOperationException("No official model catalog was returned.");
     }
 
     internal static async Task<JsonObject> ResolveModelAsync(string model, string? effort)
@@ -348,7 +357,8 @@ internal sealed class DesktopPlan
             ?? throw new InvalidOperationException("Model resolver returned no selection.");
     }
 
-    private static async Task<string> ExportPlanAsync(string scriptPath, bool upstreamOnly, CancellationToken cancellationToken = default, string? resolveModel = null, string? effort = null)
+    private static async Task<string> ExportPlanAsync(string scriptPath, bool upstreamOnly, CancellationToken cancellationToken = default,
+        string? resolveModel = null, string? effort = null, string? catalogHome = null, string? catalogVersion = null)
     {
         if (!File.Exists(scriptPath))
             throw new FileNotFoundException("The desktop launch-plan script is unavailable.");
@@ -369,15 +379,30 @@ internal sealed class DesktopPlan
         process.StartInfo.ArgumentList.Add("-NoProfile");
         process.StartInfo.ArgumentList.Add("-File");
         process.StartInfo.ArgumentList.Add(scriptPath);
-        if (resolveModel is not null)
+        if (catalogHome is not null)
+        {
+            process.StartInfo.Environment["CODEX_HOME"] = catalogHome;
+            process.StartInfo.ArgumentList.Add("-ReadCatalog");
+            if (!string.IsNullOrEmpty(catalogVersion))
+            {
+                process.StartInfo.ArgumentList.Add("-ExpectedCatalogVersion");
+                process.StartInfo.ArgumentList.Add(catalogVersion);
+            }
+        }
+        else if (resolveModel is not null)
         {
             process.StartInfo.ArgumentList.Add("-ResolveModel"); process.StartInfo.ArgumentList.Add(resolveModel);
             if (effort is not null) { process.StartInfo.ArgumentList.Add("-Effort"); process.StartInfo.ArgumentList.Add(effort); }
         }
         else if (upstreamOnly) process.StartInfo.ArgumentList.Add("-UpstreamOnly");
 
+        return await CaptureAsync(process, TimeSpan.FromSeconds(upstreamOnly ? 30 : 300), cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<string> CaptureAsync(Process process, TimeSpan timeLimit, CancellationToken cancellationToken)
+    {
         if (!process.Start())
-            throw new InvalidOperationException("PowerShell did not start.");
+            throw new InvalidOperationException("The desktop plan helper did not start.");
 
         ChildProcessLifetime lifetime;
         try
@@ -392,23 +417,23 @@ internal sealed class DesktopPlan
 
         using (lifetime)
         {
+            if (process.StartInfo.RedirectStandardInput) process.StandardInput.Close();
             var stdoutTask = process.StandardOutput.ReadToEndAsync();
             var stderrTask = process.StandardError.ReadToEndAsync();
             try
             {
-                var startupLimit = TimeSpan.FromSeconds(upstreamOnly ? 30 : 300);
-                await process.WaitForExitAsync().WaitAsync(startupLimit, cancellationToken).ConfigureAwait(false);
+                await process.WaitForExitAsync().WaitAsync(timeLimit, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
             {
                 Program.KillProcessTree(process);
-                throw new TimeoutException("The launch-plan script exceeded its startup limit.");
+                throw;
             }
             lifetime.Dispose();
             var stdout = await stdoutTask.ConfigureAwait(false);
             _ = await stderrTask.ConfigureAwait(false);
             if (process.ExitCode != 0)
-                throw new InvalidOperationException("The launch-plan script failed.");
+                throw new InvalidOperationException("The desktop plan helper failed.");
             return stdout;
         }
     }
