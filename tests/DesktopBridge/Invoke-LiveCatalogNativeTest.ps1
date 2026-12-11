@@ -57,10 +57,12 @@ try {
     $null = Invoke-NativeRequest 1 'initialize' @{clientInfo=@{name='aicli-native-catalog-test';version='1'}}
     $process.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"initialized"}')
     $process.StandardInput.Flush()
+    $engineAtStartup = $plan.upstreamFileName
     $before = Invoke-NativeRequest 2 'model/list' @{includeHidden=$true;limit=100}
     if ($before.data.model -contains $added.slug) { throw 'Added model already existed in the negative baseline.' }
     $plan.upstreamModels = $official
     $plan.models = @() # An official refresh cannot discard the startup managed set.
+    $plan.upstreamFileName = Join-Path $root 'not-the-running-engine.exe' # A refresh cannot change engines.
     [IO.File]::WriteAllText($fixture, ($plan | ConvertTo-Json -Compress -Depth 100), $utf8)
     $after = Invoke-NativeRequest 3 'model/list' @{includeHidden=$true;limit=100}
     if ($after.data.model -notcontains $added.slug) { throw 'New model did not appear in the same process.' }
@@ -75,7 +77,7 @@ try {
     if ($process.HasExited -or $process.Id -ne $originalPid) { throw 'Bridge process continuity failed.' }
     [pscustomobject]@{
         status = 'pass'
-        nativeEngine = $plan.upstreamFileName
+        nativeEngine = $engineAtStartup
         sameBridgeProcess = $true
         addedModel = $added.slug
         beforeCount = @($before.data).Count
