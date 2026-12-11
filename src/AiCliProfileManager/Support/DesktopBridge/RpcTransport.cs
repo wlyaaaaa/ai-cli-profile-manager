@@ -27,6 +27,7 @@ internal sealed partial class RpcTransport
     private readonly SemaphoreSlim clientWriteLock = new(1, 1);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonObject>> internalRequests = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ClientRequestContext> clientRequests = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> desktopResumedThreads = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<long, Task> requestTasks = new();
     private readonly string sessionId = Guid.NewGuid().ToString("N");
     private readonly CancellationTokenSource shutdown = new();
@@ -198,6 +199,9 @@ internal sealed partial class RpcTransport
             }
 
             var sequence = Interlocked.Increment(ref clientRequestNumber);
+            if (TryGetString(message["method"], out var method) && method == "thread/resume" &&
+                TryGetString(message["params"]?["threadId"], out var resumed))
+                desktopResumedThreads.TryAdd(resumed, 0);
             ObserveRetryClientRequest(message);
             var task = HandleClientRequestAsync(line, message, cancellationToken);
             requestTasks[sequence] = task;
@@ -316,7 +320,10 @@ internal sealed partial class RpcTransport
             if (message is not null && TryHandleOpenAiChildNotification(message))
                 continue;
             if (message is not null)
+            {
                 ObserveRetryNotification(message);
+                ObserveNativeChildCompletion(message);
+            }
             if (message is not null && SoftenOrdinaryRateLimitHardBlockNotification(message))
                 line = message.ToJsonString();
 
@@ -344,6 +351,12 @@ internal sealed partial class RpcTransport
                         FilterBackgroundChildList(context.Method, message);
                         ObserveParentCancellation(context, message);
                         ObserveRetryResubscription(context, message);
+                        if (message["result"] is JsonObject &&
+                            TryGetString(context.OriginalParams?["threadId"], out var subscribedThread))
+                        {
+                            if (context.Method == "thread/resume") desktopResumedThreads.TryAdd(subscribedThread, 0);
+                            if (context.Method == "thread/unsubscribe") desktopResumedThreads.TryRemove(subscribedThread, out _);
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -371,6 +384,34 @@ internal sealed partial class RpcTransport
             if (normalized.Count > 0)
                 await WriteClientLineAsync(string.Join("\n", normalized.Select(notification => notification.ToJsonString())), cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private void ObserveNativeChildCompletion(JsonObject message)
+    {
+        if (!TryGetString(message["method"], out var method) || message["params"] is not JsonObject parameters)
+            return;
+        if (method == "thread/closed" && TryGetString(parameters["threadId"], out var closed))
+            desktopResumedThreads.TryRemove(closed, out _);
+        if (method != "item/completed" || parameters["item"] is not JsonObject item ||
+            !TryGetString(item["type"], out var type) || type != "subAgentActivity" ||
+            !TryGetString(item["kind"], out var kind) || kind != "completed" ||
+            !TryGetString(item["agentThreadId"], out var childId))
+            return;
+        TrackBackgroundWork(UnsubscribeImplicitNativeChildAsync(childId));
+    }
+
+    private async Task UnsubscribeImplicitNativeChildAsync(string childId)
+    {
+        // The native completion event precedes app-server's idle unload. An
+        // explicit Desktop resume owns its subscription until Desktop releases it.
+        try
+        {
+            var response = await CallBoundedUpstreamAsync("thread/unsubscribe", new JsonObject { ["threadId"] = childId },
+                shutdown.Token, () => !desktopResumedThreads.ContainsKey(childId)).ConfigureAwait(false);
+            if (response["error"] is not null)
+                await Program.WriteErrorAsync("Could not release a completed native Codex child subscription.").ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
     }
 
     private Task<JsonObject> CallUpstreamAsync(string method, JsonObject parameters) =>
