@@ -61,6 +61,10 @@ internal sealed partial class RpcTransport
                 engineArgs.Add("model_catalog_json=" + System.Text.Json.JsonSerializer.Serialize(catalogPath));
             }
             process = Program.CreateProcess(plan, engineArgs, redirect: true);
+            var approvalPath = Environment.GetEnvironmentVariable("EAGENT_AI_TURN_EVENTS") ?? DefaultTurnEventsPath;
+            bool reportApprovals = CanRecordOwnerApprovals(approvalPath);
+            if (reportApprovals) process.StartInfo.Environment[ApprovalNoticeSource] = "1";
+            else process.StartInfo.Environment.Remove(ApprovalNoticeSource);
             if (!process.Start())
                 throw new InvalidOperationException("The Codex engine did not start.");
 
@@ -75,6 +79,12 @@ internal sealed partial class RpcTransport
             }
 
             var transport = new RpcTransport(process, router, TryGetString(plan["codexHome"], out var home) ? home : Environment.GetEnvironmentVariable("CODEX_HOME"));
+            if (reportApprovals)
+            {
+                using var bridge = Process.GetCurrentProcess();
+                transport.approvalBridgeStartedAt = bridge.StartTime.ToUniversalTime().ToString("O");
+                transport.approvalEventsPath = approvalPath;
+            }
             if (router.StartupCatalogPath is not null)
                 transport.liveModelCatalog = new LiveModelCatalog(plan);
             return await transport.RunStartedAsync(lifetime).ConfigureAwait(false);
@@ -165,6 +175,8 @@ internal sealed partial class RpcTransport
             FailPendingRequests(new IOException("The Codex engine exited before replying."));
             shutdown.Cancel();
             await ObserveTaskAsync(childOutputTask, "app-server stdout").ConfigureAwait(false);
+            foreach (var key in ownerApprovals.Keys.ToArray()) CloseOwnerApproval(key);
+            await ObserveTaskAsync(approvalWrites, "approval notifications").ConfigureAwait(false);
             await ObserveTaskAsync(childErrorTask, "app-server stderr").ConfigureAwait(false);
             await DrainRequestTasksAsync().ConfigureAwait(false);
             return process.HasExited ? process.ExitCode : 1;
@@ -375,14 +387,13 @@ internal sealed partial class RpcTransport
             // and multiple entries let a provider flush delayed lifecycle events in order.
             var normalized = message is null ? null : router.NormalizeNotifications(message);
             if (normalized is null)
-            {
                 await WriteClientLineAsync(line, cancellationToken).ConfigureAwait(false);
-                continue;
-            }
             // Keep a presentation transition together. Other replies cannot interleave with
             // its item start and continuation, and stdout is flushed only after the whole group.
-            if (normalized.Count > 0)
+            else if (normalized.Count > 0)
                 await WriteClientLineAsync(string.Join("\n", normalized.Select(notification => notification.ToJsonString())), cancellationToken).ConfigureAwait(false);
+            foreach (var notification in normalized ?? (message is null ? [] : [message]))
+                ObserveOwnerApproval(notification);
         }
     }
 
