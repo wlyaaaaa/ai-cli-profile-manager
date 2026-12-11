@@ -62,6 +62,6 @@ pwsh -NoProfile -File scripts/Set-CodexDesktopLocalModels.ps1 -Mode Disable
 
 ## OpenAI 子任务
 
-在已授权的第三方父任务中，普通 `openai_child` 按约法 L23 可派 Sol 或 Luna，不派 Astra；具体型号和思考等级仍按任务与有效授权选择。是否分工、是否延续已有上下文，由父任务判断；没有收益时不必派子任务。普通协作不固定为 High，也不会因为子任务存在而自动获得更多授权。
+在已授权的第三方父任务中，普通 `openai_child` 按中央模型清单 `routing.scenarios` 的对应任务和 `routing.effort_rule` 选型号、档位，派发权限按 `routing.astra_dispatch` 和有效授权判断。是否分工、是否延续已有上下文，由父任务判断；没有收益时不必派子任务。派子任务不增加授权。
 
 受保护判断使用独立的 Sol High／Astra High 专用角色：一般判断可以使用 Sol，重大后果或相关实质疑点按当前保护规则交 Astra。交接保留有关的连续用户原话、纠正和语境，判断结果不等于已执行操作。升级后已有会话仍保留其原生工具定义；正常重开桌面并新建父任务后，才能取得新版的完整工具说明。
