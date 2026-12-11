@@ -45,18 +45,18 @@ function Get-AiCliCodexCliVersion {
     $process = $null
     try {
         $process = [Diagnostics.Process]::Start($start)
-        $stdout = $process.StandardOutput.ReadToEnd()
-        $stderr = $process.StandardError.ReadToEnd()
-        if (-not $process.WaitForExit(5000)) {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(10000)) {
             $process.Kill($true)
             return $null
         }
         if ($process.ExitCode -ne 0 -or
-            -not [string]::IsNullOrWhiteSpace($stderr)) {
+            -not [string]::IsNullOrWhiteSpace($stderr.GetAwaiter().GetResult())) {
             return $null
         }
         $match = [regex]::Match(
-            $stdout.Trim(),
+            $stdout.GetAwaiter().GetResult().Trim(),
             '^codex-cli\s+([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$'
         )
         if (-not $match.Success) { return $null }
@@ -70,7 +70,8 @@ function Get-AiCliOfficialCodexCacheCandidate {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$OfficialCache,
-        [Parameter(Mandatory)][System.Management.Automation.SemanticVersion]$MinimumVersion
+        [Parameter(Mandatory)][semver]$MinimumVersion,
+        [string]$PreferredHash
     )
 
     if (-not (Test-Path -LiteralPath $OfficialCache -PathType Container)) {
@@ -107,11 +108,16 @@ function Get-AiCliOfficialCodexCacheCandidate {
             $known = $rejected[$full]
             if ($null -ne $known -and $known.length -eq $item.Length -and
                 $known.writeTicks -eq $item.LastWriteTimeUtc.Ticks -and
-                [semver]$known.version -lt $MinimumVersion) { continue }
+                ([semver]$known.version -lt $MinimumVersion -or
+                    ($PreferredHash -and [semver]$known.version -eq $MinimumVersion))) { continue }
         } catch { }
+        # A duplicate of the already-verified active engine cannot improve on
+        # it. Check the bytes instead of launching the same version twice.
+        if ($PreferredHash -and $directory.Name -ceq $PreferredHash.Substring(0, 16) -and
+            (Get-AiCliDesktopEngineHash -Path $full) -ceq $PreferredHash) { continue }
         $version = Get-AiCliCodexCliVersion -Path $full
         if ($null -eq $version) { continue }
-        if ($version -lt $MinimumVersion) {
+        if ($version -lt $MinimumVersion -or ($PreferredHash -and $version -eq $MinimumVersion)) {
             $rejected[$full] = @{ length = $item.Length; writeTicks = $item.LastWriteTimeUtc.Ticks; version = $version.ToString() }
             $changed = $true
             continue
@@ -213,6 +219,89 @@ function Resolve-AiCliPhysicalDirectory {
         $current = [IO.Path]::GetFullPath($target.FullName).TrimEnd('\')
     }
     return $current
+}
+
+function Get-AiCliPackagedCodexCandidate {
+    param([string]$Root, [string]$Resolution, [string]$ExpectedRelease, [semver]$MinimumVersion, [switch]$NewerOnly)
+
+    try {
+        $target = 'x86_64-pc-windows-msvc'
+        $metadata = Get-Content -LiteralPath (Join-Path $Root 'codex-package.json') -Raw -ErrorAction Stop |
+            ConvertFrom-Json -AsHashtable -ErrorAction Stop
+        if ($metadata.layoutVersion -ne 1 -or $metadata.target -cne $target -or $metadata.variant -cne 'codex' -or
+            $metadata.entrypoint -cne 'bin/codex.exe' -or $metadata.resourcesDir -cne 'codex-resources' -or
+            $metadata.pathDir -cne 'codex-path') { return $null }
+        $version = [semver]::Parse([string]$metadata.version)
+        $release = if ($Resolution -eq 'official-npm-package') { [string]$metadata.version }
+            else { "$($metadata.version)-$target" }
+        if ($release -cne $ExpectedRelease -or $version -lt $MinimumVersion -or
+            ($NewerOnly -and $version -eq $MinimumVersion)) { return $null }
+
+        $signedHelpers = @('bin/codex-code-mode-host.exe', 'codex-resources/codex-command-runner.exe',
+            'codex-resources/codex-windows-sandbox-setup.exe')
+        if ($metadata.Contains('execServer')) {
+            if ($metadata.execServer -cne 'bin/codex-exec-server.exe') { return $null }
+            $signedHelpers += $metadata.execServer
+        }
+        foreach ($relative in @('bin', 'codex-resources', 'codex-path', $metadata.entrypoint, 'codex-path/rg.exe') + $signedHelpers) {
+            $item = Get-Item -LiteralPath (Join-Path $Root $relative) -ErrorAction Stop
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                ($item.PSIsContainer -ne ($relative -notlike '*.exe'))) { return $null }
+        }
+        $engine = Join-Path $Root $metadata.entrypoint
+        $reported = Get-AiCliCodexCliVersion -Path $engine
+        if ($null -eq $reported -or $reported.ToString() -cne $metadata.version) { return $null }
+        foreach ($relative in $signedHelpers) {
+            if (-not (Test-AiCliOpenAICodexSignature -Path (Join-Path $Root $relative))) { return $null }
+        }
+        $hash = Get-AiCliDesktopEngineHash -Path $engine
+        if (-not $hash) { return $null }
+        return [pscustomobject]@{ FileName = $engine; Version = $reported; Resolution = $Resolution; Hash = $hash }
+    }
+    catch { return $null }
+}
+
+function Get-AiCliActiveCodexPackages {
+    # Read the updater's active link once. The engine and its resources remain
+    # together even when the updater activates a different release.
+    try {
+        $homePath = Get-AiCliCodexHome
+        foreach ($channel in @('app-server-daemon', 'standalone')) {
+            try {
+                $base = Join-Path $homePath "packages/$channel"
+                $current = Join-Path $base 'current'
+                if (-not (Test-Path -LiteralPath $current -PathType Container)) { continue }
+                $root = Resolve-AiCliPhysicalDirectory -Path $current
+                $releases = Resolve-AiCliPhysicalDirectory -Path (Join-Path $base 'releases')
+                if ((Split-Path -Parent $root) -ne $releases) { continue }
+                [pscustomobject]@{ Root = $root; Resolution = "official-$channel-package"; Release = Split-Path -Leaf $root }
+            } catch { continue }
+        }
+    } catch { }
+
+    # Use command discovery only to locate a non-default npm prefix. Never run
+    # its shim or a PATH executable to qualify an engine for Desktop.
+    try {
+        $shim = Find-AiCliCommandPath -Name 'codex'
+        $prefix = if ($shim -and (Split-Path -Leaf $shim) -match '^codex\.(ps1|cmd)$') { Split-Path -Parent $shim }
+            else { Join-Path (Get-AiCliKnownFolder RoamingAppData) 'npm' }
+        $modules = Join-Path $prefix 'node_modules'
+        $npm = Join-Path $modules '@openai/codex'
+        $package = Get-Content -LiteralPath (Join-Path $npm 'package.json') -Raw -ErrorAction Stop |
+            ConvertFrom-Json -AsHashtable -ErrorAction Stop
+        if ($package.name -cne '@openai/codex' -or $package.bin.codex -cne 'bin/codex.js') { return }
+        foreach ($scope in @((Join-Path $npm 'node_modules'), $modules)) {
+            $platform = Join-Path $scope '@openai/codex-win32-x64'
+            if (-not (Test-Path -LiteralPath $platform -PathType Container)) { continue }
+            $native = Get-Content -LiteralPath (Join-Path $platform 'package.json') -Raw -ErrorAction Stop |
+                ConvertFrom-Json -AsHashtable -ErrorAction Stop
+            if ($native.name -ceq '@openai/codex' -and $native.version -ceq "$($package.version)-win32-x64") {
+                $root = Resolve-AiCliPhysicalDirectory -Path (Join-Path $platform 'vendor/x86_64-pc-windows-msvc')
+                [pscustomobject]@{ Root = $root; Resolution = 'official-npm-package'; Release = [string]$package.version }
+            }
+            break # Match npm's nested-before-hoisted package resolution.
+        }
+    } catch { }
 }
 
 function Get-AiCliStagedAppxEngine {
@@ -401,12 +490,9 @@ function Resolve-AiCliDesktopEngine {
       Resolves a Desktop Codex executable that matches the registered AppX package.
 
     .DESCRIPTION
-      The registered AppX package anchors the official Desktop identity.  OpenAI may
-      independently rotate the signed LocalAppData Codex child while the Store package
-      version remains unchanged, so a newer/equal valid OpenAI-signed official cache
-      entry is preferred even when its bytes differ from the bundled resource.  The
-      AppX resource is staged under AICLI-owned LocalAppData only when no eligible
-      official cache entry exists.
+      The registered AppX package sets the minimum version. Prefer the newest
+      verified official engine. For equal versions prefer an active complete
+      package so its original companion programs and resources stay available.
     #>
     [CmdletBinding()]
     param([string]$PackageName = 'OpenAI.Codex')
@@ -435,12 +521,21 @@ function Resolve-AiCliDesktopEngine {
         $sourceVersion = $staged.Version
     }
 
+    $active = $null
+    foreach ($candidate in @(Get-AiCliActiveCodexPackages)) {
+        $minimum = if ($null -eq $active) { $sourceVersion } else { $active.Version }
+        $verified = Get-AiCliPackagedCodexCandidate -Root $candidate.Root -Resolution $candidate.Resolution `
+            -ExpectedRelease $candidate.Release -MinimumVersion $minimum -NewerOnly:($null -ne $active)
+        if ($null -ne $verified) { $active = $verified }
+    }
+
     try {
         $localAppData = Get-AiCliKnownFolder -Name LocalAppData
         $officialCache = Join-Path $localAppData 'OpenAI\Codex\bin'
         $current = Get-AiCliOfficialCodexCacheCandidate `
             -OfficialCache $officialCache `
-            -MinimumVersion $sourceVersion
+            -MinimumVersion $(if ($null -eq $active) { $sourceVersion } else { $active.Version }) `
+            -PreferredHash $(if ($null -ne $active) { $active.Hash })
         if ($null -ne $current) {
             $resolution = if ($current.Hash -ceq $sourceHash) {
                 'official-cache'
@@ -460,6 +555,13 @@ function Resolve-AiCliDesktopEngine {
     catch {
         # A blocked or malformed official cache must not prevent a valid signed
         # package resource from being staged in the AICLI-owned cache below.
+    }
+
+    if ($null -ne $active) {
+        $result = New-AiCliDesktopEngineResult -FileName $active.FileName -Resolution $active.Resolution `
+            -ContentHash $active.Hash -PackageFullName ([string]$package.PackageFullName)
+        Remove-AiCliObsoleteUpstreamCache -Result $result -Package $package -SourceHash $sourceHash -PackageName $PackageName
+        return $result
     }
 
     if ($null -eq $staged) {
