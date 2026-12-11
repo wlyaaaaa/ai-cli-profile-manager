@@ -31,7 +31,7 @@ Open Interpreter 只支持当前官方 Rust CLI `0.0.21` 或更高。输出形�
 | `codex-deepseek-v4-pro` | 已实现 / deepseek-v4-pro；CLI-only | `0.3.5` / text / 失败 / exit=0 / 2026-08-14 04:30:46 | 待验（旧版本失败） |
 | `codex-glm-5-3` | 已实现 / glm-5.3 | `0.3.19` / text / 失败 / exit=1 / 2026-11-15 16:39:48 | 用量已满；版本探测及诊断已修复 |
 | `codex-glm-5-3-flash` | 已实现 / glm-5.3-flash | `0.3.19` / text / 失败 / exit=1 / 2026-11-15 16:40:35 | 用量已满；版本探测已修复，已进入模型调用 |
-| `codex-official` | 已实现 / gpt-6.1-sol | `0.3.12` / agent / 通过 / exit=0 / 2026-08-28 11:11:58 | 待验（旧版本通过） |
+| `codex-official` | 已实现 / 默认使用中央清单的 `gpt_build` 型号和档位，未接入清单时为 gpt-6.3-astra high | `0.3.12` / agent / 通过 / exit=0 / 2026-08-28 11:11:58 | 待验（旧版本通过） |
 | `codex-ollama` | 已实现（隐藏模板） / qwen3:8b | `0.1.0` / text / 通过 / exit=未取得 / 2026-07-14 02:16:42 | 待验（旧版本通过） |
 | `codex-ollama-main` | 已实现 / qwen3.8-27b:256k | `0.3.14` / agent / 通过 / exit=0 / 2026-09-16 00:54:59 | 待验（旧版本通过） |
 | `codex-ollama-qwen3-6-35b-abliterated` | 已实现 / qwen3.6-35b-abliterated:256k | `0.3.14` / agent / 失败 / exit=1 / 2026-09-16 01:09:04 | 待验（旧版本失败） |

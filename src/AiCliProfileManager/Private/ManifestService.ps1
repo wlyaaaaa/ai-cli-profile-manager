@@ -521,6 +521,13 @@ function Import-AiCliProviderManifests {
     Get-ChildItem -LiteralPath $dir -Filter '*.json' | ForEach-Object {
         $m = Read-AiCliJsonFile -Path $_.FullName
         if ($null -eq $m) { throw "无法解析 Manifest: $($_.Name)" }
+        # Apply the official default before merging user Profiles and native overrides.
+        if ($m.id -eq 'codex-official') {
+            $default = Resolve-AiCliModelSelection -Model $m.models.primary -Effort $m.defaultEffort -DefaultProfile gpt_build
+            $m.models.primary = $default.model
+            $m.models.candidates[0] = $default.model
+            $m.defaultEffort = $default.effort
+        }
         Assert-AiCliManifestCore -M $m
         $id = [string](Get-AiCliProperty $m 'id')
         if (Test-AiCliMapHasKey -Map $map -Key $id) { throw "重复 Manifest ID: $id" }

@@ -168,8 +168,8 @@ Describe 'Official Codex profile' {
             }
             Mock Write-AiCliCodexManagedProfile { throw 'Official login must not create a managed profile.' }
             $plan = Build-AiCliCodexLaunchPlan -MergedProfile $Profile -ProjectPath $Work
-            $plan.model | Should -BeExactly 'gpt-6.1-sol'
-            $plan.argumentList | Should -Contain 'model="gpt-6.1-sol"'
+            $plan.model | Should -BeExactly $Profile.models.primary
+            $plan.argumentList | Should -Contain ('model="' + $Profile.models.primary + '"')
             $plan.configFiles | Should -BeNullOrEmpty
             $plan.environmentDelta | Should -BeNullOrEmpty
 
@@ -208,11 +208,11 @@ Describe 'Official Codex profile' {
 
             $plan = Build-AiCliCodexLaunchPlan -MergedProfile $Profile -ProjectPath $Work -MachineRun
 
-            $plan.model | Should -Be 'gpt-6.1-sol'
+            $plan.model | Should -Be $Profile.models.primary
             $plan.effort | Should -Be 'high'
             $plan.fileName | Should -Be 'C:\Program Files\nodejs\node.exe'
             $plan.argumentList[0] | Should -Be 'C:\npm\node_modules\@openai\codex\bin\codex.js'
-            $plan.argumentList | Should -Contain 'model="gpt-6.1-sol"'
+            $plan.argumentList | Should -Contain ('model="' + $Profile.models.primary + '"')
             $plan.argumentList | Should -Contain 'model_reasoning_effort="high"'
             $plan.machineRuntime.authSourceFile | Should -Be (Join-Path $realHome 'auth.json')
             Should -Invoke Resolve-AiCliCodexLaunchExecutable -Times 1 -Exactly -ParameterFilter { $MachineRun }

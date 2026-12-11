@@ -1,5 +1,5 @@
 function Resolve-AiCliModelSelection {
-    param([string]$Model, [AllowNull()][string]$Effort)
+    param([string]$Model, [AllowNull()][string]$Effort, [string]$DefaultProfile)
     $provider = [Environment]::GetEnvironmentVariable('AICLI_MODEL_ROUTING_PROVIDER', 'Process')
     if (-not $provider) { $provider = [Environment]::GetEnvironmentVariable('AICLI_MODEL_ROUTING_PROVIDER', 'User') }
     if (-not $provider -or -not $Model) { return @{ model=$Model; effort=$Effort; replaced=$false; family=$null } }
@@ -9,6 +9,15 @@ function Resolve-AiCliModelSelection {
         . $provider
         $parameters = @{ Model=$Model; Effort=$Effort }
         if ($registry) { $parameters.Registry = Get-Content -LiteralPath $registry -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable -Depth 100 }
+        if ($DefaultProfile) {
+            if (-not $registry -and (Test-Path Function:\Get-ModelRegistry)) { $parameters.Registry = Get-ModelRegistry }
+            $routing = $parameters['Registry']?['routing']
+            $role = ${routing}?['current_generation_defaults']?[$DefaultProfile]
+            if ($role) {
+                $parameters.Model = $routing.model_families[$role.model_family].current_model
+                $parameters.Effort = $role.effort
+            }
+        }
         $selection = Resolve-ModelSelection @parameters
         if (-not $selection.model) { throw 'Model routing provider returned no model.' }
         $null = Assert-AiCliModelId -Model ([string]$selection.model)
