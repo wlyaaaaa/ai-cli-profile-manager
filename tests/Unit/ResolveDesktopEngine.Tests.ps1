@@ -5,6 +5,7 @@ Describe 'Resolve-AiCliDesktopEngine' {
         # These module helpers are deliberately minimal placeholders so Pester
         # can replace them with isolated fixture paths in each test.
         function Get-AiCliKnownFolder { param([string]$Name) throw "Unexpected known folder: $Name" }
+        function Get-AiCliCodexHome { Join-Path $script:FixtureRoot 'codex-home' }
         function Get-AiCliAppPaths { throw 'Unexpected AICLI paths lookup' }
         function Resolve-AiCliLaunchExecutable { param([string]$Name) throw "Unexpected resolver: $Name" }
         function Write-AiCliLog { param([string]$Message, [string]$Level) }
@@ -112,6 +113,34 @@ Describe 'Resolve-AiCliDesktopEngine' {
         $resolved.Resolution | Should -Be 'official-cache-self-updated'
         $resolved.ContentHash | Should -Be (Get-FileHash (Join-Path $current 'codex.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
         Test-Path -LiteralPath (Join-Path $script:AiCliLocal 'desktop\upstream') | Should -BeFalse
+    }
+
+    It 'uses the selected complete daemon package over an equal cache and ignores a deselected release' {
+        $target = 'x86_64-pc-windows-msvc'
+        $root = Join-Path (Get-AiCliCodexHome) 'packages/app-server-daemon'
+        $release = Join-Path $root "releases/3.0.0-$target"
+        $current = Join-Path $root 'current'
+        foreach ($dir in @('bin', 'codex-resources', 'codex-path')) {
+            New-Item -ItemType Directory -Path (Join-Path $release $dir) -Force | Out-Null
+        }
+        foreach ($file in @('bin/codex.exe', 'bin/codex-code-mode-host.exe', 'bin/codex-exec-server.exe',
+            'codex-resources/codex-command-runner.exe', 'codex-resources/codex-windows-sandbox-setup.exe', 'codex-path/rg.exe')) {
+            [IO.File]::WriteAllText((Join-Path $release $file), 'engine-newer')
+        }
+        @{ layoutVersion = 1; version = '3.0.0'; target = $target; variant = 'codex'; entrypoint = 'bin/codex.exe';
+            execServer = 'bin/codex-exec-server.exe'; resourcesDir = 'codex-resources'; pathDir = 'codex-path' } |
+            ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $release 'codex-package.json')
+        New-Item -ItemType Junction -Path $current -Target $release | Out-Null
+        $cache = Join-Path $script:OfficialCache 'OpenAI/Codex/bin/2222222222222222'
+        New-Item -ItemType Directory -Path $cache -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $cache 'codex.exe'), 'engine-newer')
+        Mock Get-AppxPackage { [pscustomobject]@{ Version = [version]'2.0'; InstallLocation = $script:PackageB; PackageFullName = 'OpenAI.Codex_2' } }
+
+        $result = Resolve-AiCliDesktopEngine
+        $result.Resolution | Should -Be 'official-app-server-daemon-package'
+        $result.FileName | Should -Be (Join-Path $release 'bin/codex.exe')
+        (Get-Item -LiteralPath $current).Delete()
+        (Resolve-AiCliDesktopEngine).FileName | Should -Be (Join-Path $cache 'codex.exe')
     }
 
     It 'ignores an older signed cache and stages the newer Store resource' {

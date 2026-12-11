@@ -44,7 +44,7 @@ pwsh -NoProfile -File scripts/Set-CodexDesktopLocalModels.ps1 -Mode Disable
 日常增减统一使用[本地模型统一配置](本地模型统一配置.md)的同步命令。
 
 - 本地模型和显示名来自当前 AICLI Profile（配置档案）及模型目录，由 `data/local-model-set.json` 的 `profiles` 选择。这些是稳定的内部 ID，界面显示具体型号。
-- `GetDesktopModelPlan.ps1` 在启动时重新解析当前安装的 AICLI 和 Codex 引擎。`ResolveDesktopEngine.ps1` 对照当前 AppX 安装包的引擎哈希复用匹配缓存；新版本尚未缓存时复制当前包的引擎及伴随程序到 AICLI 缓存，不按旧目录或修改时间猜版本。
+- 桌面桥每次启动会重新选择上游引擎。已登记的 AppX 安装包提供版本基线，同时检查 OpenAI 的 `app-server-daemon/current`、`standalone/current`、已安装的官方 npm 原生包，以及原来的桌面缓存。校验签名、实际版本和完整包身份后，使用达到基线的最高版本。同版本优先使用活动的完整包，引擎和配套程序留在原包内。官方回退或更新 `current` 后，桥不会扫描历史版本来选引擎。没有合格的更新时，仍使用原来的桌面缓存或将当前 AppX 引擎及配套程序复制到 AICLI 自己的缓存。组织策略预检继续走原生 AppX 快速入口。
 - 排查启动超时时，完整桌面模型计划的等待上限是 300 秒，启用脚本运行完整计划也是 300 秒；仅启动官方上游的简短引导仍是 30 秒。
 - 桌面入口使用官方应用已有的 `CODEX_CLI_PATH`。安装文件位于 AICLI 本地数据目录下的 `desktop/releases/`，并保留启停状态与配置备份。
 - 在启动原生 app-server **之前**载入完整合并目录，包含模型指令、工具能力和上下文元数据。仅把名称追加到界面会使未知模型落入通用回退路径，导致完整工具说明被展开进输入；启动级载入使原生按需工具搜索正常生效。
