@@ -106,6 +106,19 @@ public sealed class ModelRouter
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
+        RemoveOldCatalogs(root, catalogPath);
+    }
+
+    // Every distinct catalog leaves a file, about one a day. A running engine may still read its own.
+    private static void RemoveOldCatalogs(string root, string current)
+    {
+        try
+        {
+            File.SetLastWriteTimeUtc(current, DateTime.UtcNow);
+            foreach (var file in new DirectoryInfo(root).EnumerateFiles("desktop-startup-*"))
+                if (file.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-30)) file.Delete();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     public async Task<JsonObject?> BeforeRequestAsync(JsonObject request, Func<string, JsonObject, Task<JsonObject>> callUpstream)
