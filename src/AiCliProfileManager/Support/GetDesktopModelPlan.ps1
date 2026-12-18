@@ -33,10 +33,40 @@ function Read-DesktopOfficialCatalog([string]$CodexHome, [string]$ClientVersion)
         ($ClientVersion -and $cache.client_version -cne $ClientVersion) -or
         $fetchedAt -gt [DateTimeOffset]::UtcNow.AddMinutes(5) -or
         -not $cache.models) { throw 'No verifiable online model catalog was returned.' }
+    ConvertTo-DesktopRoutedModels @($cache.models)
+}
+function ConvertTo-DesktopRoutedModels($Models) {
     & $module {
         param($Models)
         (Update-AiCliCatalogModelRouting -Catalog @{ models = $Models }).models
-    } @($cache.models)
+    } @($Models)
+}
+function Read-DesktopEngineCatalog($Plan, [string[]]$Options = @()) {
+    # The model list this exact engine prints; nothing when it could not print one.
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $Plan.upstreamFileName
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = $utf8
+    $start.StandardErrorEncoding = $utf8
+    $start.Environment['CODEX_HOME'] = $Plan.codexHome
+    foreach ($arg in @($Plan.upstreamPrefixArgs) + @('debug', 'models') + $Options) { $start.ArgumentList.Add([string]$arg) }
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $outputTask = $process.StandardOutput.ReadToEndAsync()
+        $errorTask = $process.StandardError.ReadToEndAsync()
+        # Codex gives the online request 5 seconds; the rest is process start on a busy PC.
+        if (-not $process.WaitForExit(30000)) {
+            $process.Kill($true)
+            [void]$process.WaitForExit(2000)
+            return
+        }
+        [void]$errorTask.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) { return }
+        ($outputTask.GetAwaiter().GetResult() | ConvertFrom-Json -Depth 100 -DateKind String).models
+    } catch { return } finally { $process.Dispose() }
 }
 if ($ReadCatalog) {
     $homePath = & $module { Get-AiCliCodexHome }
@@ -239,39 +269,30 @@ if (-not $UpstreamOnly) {
     # The native online cache (etag + fetched_at) is the authoritative result.
     # No official model IDs are embedded here.
     $officialModels = $null
-    for ($attempt = 0; $attempt -lt 3; $attempt++) {
-        $start = [Diagnostics.ProcessStartInfo]::new()
-        $start.FileName = $plan.upstreamFileName
-        $start.UseShellExecute = $false
-        $start.CreateNoWindow = $true
-        $start.RedirectStandardOutput = $true
-        $start.RedirectStandardError = $true
-        $start.StandardOutputEncoding = $utf8
-        $start.StandardErrorEncoding = $utf8
-        $start.Environment['CODEX_HOME'] = $plan.codexHome
-        foreach ($arg in $plan.upstreamPrefixArgs) { $start.ArgumentList.Add([string]$arg) }
-        $start.ArgumentList.Add('debug')
-        $start.ArgumentList.Add('models')
-        $process = [Diagnostics.Process]::Start($start)
-        try {
-            $outputTask = $process.StandardOutput.ReadToEndAsync()
-            $errorTask = $process.StandardError.ReadToEndAsync()
-            if (-not $process.WaitForExit(15000)) {
-                $process.Kill($true)
-                [void]$process.WaitForExit(2000)
-                continue
-            }
-            if ($process.ExitCode -ne 0) { continue }
-            [void]$outputTask.GetAwaiter().GetResult()
-            try {
-                $officialModels = @(Read-DesktopOfficialCatalog $plan.codexHome $plan.catalogVersion)
-                break
-            } catch { continue }
-        } finally { $process.Dispose() }
-        if ($attempt -lt 2) { Start-Sleep -Milliseconds 150 }
+    for ($attempt = 0; $attempt -lt 2 -and $null -eq $officialModels; $attempt++) {
+        if (-not @(Read-DesktopEngineCatalog $plan).Count) { continue }
+        try { $officialModels = @(Read-DesktopOfficialCatalog $plan.codexHome $plan.catalogVersion) } catch { }
     }
     if ($null -eq $officialModels) {
-        throw 'The original Codex engine did not provide a verifiable online model catalog cache.'
+        # A slow network or another Codex version rewriting the shared cache must not
+        # decide whether Desktop opens. Use the last online list any version saved, if
+        # this engine can load it, else the list the engine ships with. The running
+        # bridge updates the menu once the online list is reachable again.
+        $source = 'saved'
+        $trial = Join-Path ([IO.Path]::GetTempPath()) ('aicli-catalog-' + [Guid]::NewGuid().ToString('N') + '.json')
+        try {
+            $saved = @(Read-DesktopOfficialCatalog $plan.codexHome)
+            [IO.File]::WriteAllText($trial, (@{ models = $saved } | ConvertTo-Json -Depth 100 -Compress), $utf8)
+            $loaded = @(Read-DesktopEngineCatalog $plan @('-c', ('model_catalog_json=' + ($trial | ConvertTo-Json -Compress))))
+            if ($loaded.Count -eq $saved.Count) { $officialModels = $saved }
+        } catch { } finally { Remove-Item -LiteralPath $trial -Force -ErrorAction SilentlyContinue }
+        if ($null -eq $officialModels) {
+            $source = 'built-in'
+            $shipped = @(Read-DesktopEngineCatalog $plan @('--bundled'))
+            if (-not $shipped.Count) { throw 'The selected Codex engine could not load any official model list.' }
+            $officialModels = @(ConvertTo-DesktopRoutedModels $shipped)
+        }
+        & $module { param($Text) Write-AiCliLog -Level Warn -Message $Text } "Codex Desktop starts with the $source official model list; the online list for $($plan.catalogVersion) was not available."
     }
     $plan['upstreamModels'] = $officialModels
 }

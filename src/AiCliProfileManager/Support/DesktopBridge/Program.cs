@@ -33,7 +33,7 @@ internal static class Program
         catch (Exception ex)
         {
             var planKind = isAppServer ? "full model" : "upstream";
-            await WriteErrorAsync($"Desktop bridge could not load the Codex {planKind} launch plan ({ex.GetType().Name}).").ConfigureAwait(false);
+            await WriteErrorAsync($"Desktop bridge could not load the Codex {planKind} launch plan ({ex.GetType().Name}: {ex.Message})").ConfigureAwait(false);
             return 1;
         }
 
@@ -326,7 +326,81 @@ internal sealed class DesktopPlan
         }
 
         var scriptPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "GetDesktopModelPlan.ps1"));
-        return Parse(await ExportPlanAsync(scriptPath, upstreamOnly).ConfigureAwait(false));
+        try
+        {
+            var plan = Parse(await ExportPlanAsync(scriptPath, upstreamOnly).ConfigureAwait(false));
+            if (!upstreamOnly) SaveComplete(plan.Json);
+            return plan;
+        }
+        catch (Exception ex)
+        {
+            // Producing a plan involves the Store package, several engines, PowerShell, file
+            // locks and the network. A failure there must not decide whether Desktop opens.
+            var fallback = upstreamOnly
+                ? RegisteredPackageEngine.Find() is { } engine ? ForExecutable(engine) : null
+                : LoadLastComplete();
+            if (fallback is null) throw;
+            ReportFallback(upstreamOnly, ex);
+            return fallback;
+        }
+    }
+
+    // <install root>\releases\<release id>\bridge\; build and test layouts have no install root.
+    private static string? InstallRoot =>
+        new DirectoryInfo(AppContext.BaseDirectory).Parent?.Parent is { Name: "releases", Parent: { } root } ? root.FullName : null;
+
+    private static string? LastCompletePath => InstallRoot is { } root ? Path.Combine(root, "last-plan.json") : null;
+
+    private static void SaveComplete(JsonObject plan)
+    {
+        if (LastCompletePath is not { } path) return;
+        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temporary, plan.ToJsonString());
+            File.Move(temporary, path, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(temporary); } catch { }
+        }
+    }
+
+    private static DesktopPlan? LoadLastComplete()
+    {
+        try
+        {
+            if (LastCompletePath is not { } path || !File.Exists(path)) return null;
+            var plan = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+            if (RegisteredPackageEngine.Find() is { } packaged)
+            {
+                // The saved engine may be gone or too old after a Desktop update. The engine
+                // Desktop ships always matches it, and the startup preflight already runs it.
+                var saved = plan["upstreamFileName"]!.GetValue<string>();
+                plan["upstreamFileName"] = packaged;
+                plan["upstreamPrefixArgs"] = new JsonArray();
+                plan["catalogVersion"] = null;
+                foreach (var model in plan["models"]!.AsArray())
+                {
+                    if (model?["provider"]?["auth"]?["args"] is not JsonArray args) continue;
+                    for (var i = 0; i < args.Count; i++)
+                        if (args[i]?.GetValue<string>() == saved) args[i] = packaged;
+                }
+            }
+            return Parse(plan.ToJsonString());
+        }
+        catch { return null; }
+    }
+
+    private static void ReportFallback(bool upstreamOnly, Exception reason)
+    {
+        if (InstallRoot is not { } root) return;
+        try
+        {
+            File.AppendAllText(Path.Combine(root, "..", "logs", $"aicli-{DateTime.Now:yyyyMMdd}.log"),
+                $"{DateTime.UtcNow:O} [Warn] Codex Desktop bridge uses {(upstreamOnly ? "the packaged engine" : "its last complete launch plan")} ({reason.GetType().Name}: {reason.Message}){Environment.NewLine}");
+        }
+        catch { }
     }
 
     public static async Task<JsonObject> ReloadCatalogAsync(JsonObject startupPlan, CancellationToken cancellationToken)
@@ -431,9 +505,10 @@ internal sealed class DesktopPlan
             }
             lifetime.Dispose();
             var stdout = await stdoutTask.ConfigureAwait(false);
-            _ = await stderrTask.ConfigureAwait(false);
+            var stderr = await stderrTask.ConfigureAwait(false);
             if (process.ExitCode != 0)
-                throw new InvalidOperationException("The desktop plan helper failed.");
+                throw new InvalidOperationException("The desktop plan helper failed: " +
+                    (stderr.Split('\n').Select(line => line.Trim(' ', '|', '~', '\r')).LastOrDefault(line => line.Length > 0) ?? $"exit code {process.ExitCode}"));
             return stdout;
         }
     }

@@ -396,7 +396,7 @@ Describe 'Resolve-AiCliDesktopEngine' {
             if ($process -and -not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
             if ($process) { $process.Dispose() }
         }
-        Test-Path -LiteralPath $old | Should -Be ($Case -notin @('old', 'logical-reference', 'long-path', 'delete-failure', 'retiring', 'stale-staging'))
+        Test-Path -LiteralPath $old | Should -Be ($Case -notin @('old', 'logical-reference', 'long-path', 'delete-failure', 'retiring', 'stale-staging', 'partial-retiring'))
         if ($Case -eq 'delete-failure') { Should -Invoke Remove-Item -Times 1 -Exactly -ParameterFilter { $LiteralPath -like '*.retiring' } }
         if ($Case -eq 'delete-failure') { @(Get-ChildItem -LiteralPath $root -Directory -Filter '*.retiring').Count | Should -Be 1 }
         if ($Case -eq 'link') { Test-Path -LiteralPath ($old + '-target\codex.exe') | Should -BeTrue }

@@ -47,14 +47,15 @@ function Get-AiCliCodexCliVersion {
         $process = [Diagnostics.Process]::Start($start)
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(10000)) {
+        # A cold start of this 400 MB program takes 4-7 seconds on a busy PC.
+        if (-not $process.WaitForExit(30000)) {
             $process.Kill($true)
             return $null
         }
-        if ($process.ExitCode -ne 0 -or
-            -not [string]::IsNullOrWhiteSpace($stderr.GetAwaiter().GetResult())) {
-            return $null
-        }
+        # Codex also writes harmless warnings to stderr (for example when it cannot
+        # create its PATH aliases). Signature, exit code and version line decide.
+        [void]$stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) { return $null }
         $match = [regex]::Match(
             $stdout.GetAwaiter().GetResult().Trim(),
             '^codex-cli\s+([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$'
@@ -415,8 +416,8 @@ function Remove-AiCliObsoleteUpstreamCache {
         $expected = @('codex.exe', 'codex-code-mode-host.exe', 'codex-command-runner.exe',
             'codex-windows-sandbox-service.exe', 'codex-windows-sandbox-setup.exe')
         foreach ($directory in @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction Stop)) {
-            # Staging uses this same lock. Only complete, verified leftovers
-            # from an obsolete source can be retired, regardless of their age.
+            # Staging uses this same lock, so a leftover seen here was interrupted.
+            # A partial copy can never be used again; complete ones are verified first.
             $residual = $directory.Name -cmatch '^\.([a-f0-9]{64})\.[a-f0-9]{32}\.(retiring|tmp)$'
             $hash = if ($residual) { $Matches[1] } else { $directory.Name }
             if ($hash -cnotmatch '^[a-f0-9]{64}$' -or
@@ -432,7 +433,8 @@ function Remove-AiCliObsoleteUpstreamCache {
             $handles = [Collections.Generic.List[IDisposable]]::new()
             try {
                 $entries = @(Get-ChildItem -LiteralPath $directory.FullName -Force -ErrorAction Stop)
-                $safe = $entries.Count -eq 5 -and @($entries | Where-Object { $_.PSIsContainer -or $_.Name -cnotin $expected }).Count -eq 0
+                $partial = $residual -and $entries.Count -lt 5
+                $safe = ($partial -or $entries.Count -eq 5) -and @($entries | Where-Object { $_.PSIsContainer -or $_.Name -cnotin $expected }).Count -eq 0
                 foreach ($item in @($directory) + $entries) {
                     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
                         @(Get-Item -LiteralPath ('\\?\' + $item.FullName) -Stream * -ErrorAction Stop | Where-Object Stream -NE ':$DATA').Count) { $safe = $false; break }
@@ -443,16 +445,18 @@ function Remove-AiCliObsoleteUpstreamCache {
                 foreach ($file in $entries) {
                     [IO.File]::Open($file.FullName, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None).Dispose()
                 }
-                foreach ($file in $entries) {
-                    if (-not (Test-AiCliOpenAICodexSignature -Path $file.FullName)) { $safe = $false; break }
+                if (-not $partial) {
+                    foreach ($file in $entries) {
+                        if (-not (Test-AiCliOpenAICodexSignature -Path $file.FullName)) { $safe = $false; break }
+                    }
+                    if ((Get-AiCliDesktopEngineHash -Path (Join-Path $directory.FullName 'codex.exe')) -cne $hash) { $safe = $false }
                 }
-                if ((Get-AiCliDesktopEngineHash -Path (Join-Path $directory.FullName 'codex.exe')) -cne $hash) { $safe = $false }
                 if (-not $safe) {
                     Write-AiCliLog -Level Debug -Message "Upstream cache retained: $($directory.Name) (unverified)."
                     continue
                 }
                 $fresh = @(Get-ChildItem -LiteralPath $directory.FullName -Force -ErrorAction Stop)
-                if ($fresh.Count -ne 5 -or @($fresh | Where-Object { $_.PSIsContainer -or $_.Name -cnotin $expected -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count -or
+                if ($fresh.Count -ne $entries.Count -or @($fresh | Where-Object { $_.PSIsContainer -or $_.Name -cnotin $expected -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count -or
                     -not (& $samePackage)) { continue }
                 if (-not $residual) {
                     # Windows refuses the parent rename while these writable
