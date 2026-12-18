@@ -34,6 +34,8 @@ internal sealed partial class RpcTransport
     private long internalRequestNumber;
     private long clientRequestNumber;
     private int childInputClosed;
+    private volatile bool engineReplied;
+    internal static bool EngineFailed { get; private set; }
 
     private RpcTransport(Process process, ModelRouter router)
         : this(process, router, Environment.GetEnvironmentVariable("CODEX_HOME")) { }
@@ -81,6 +83,7 @@ internal sealed partial class RpcTransport
         }
         catch (Exception ex)
         {
+            EngineFailed = true;
             await Program.WriteErrorAsync($"Desktop bridge app-server transport failed ({ex.GetType().Name}).").ConfigureAwait(false);
             if (process is not null)
                 Program.KillProcessTree(process);
@@ -146,6 +149,7 @@ internal sealed partial class RpcTransport
             }
             else
             {
+                EngineFailed = !engineReplied;
                 shutdown.Cancel();
                 await CloseChildInputAsync().ConfigureAwait(false);
                 try { await inputTask.ConfigureAwait(false); }
@@ -308,6 +312,7 @@ internal sealed partial class RpcTransport
             catch (OperationCanceledException) { return; }
             if (line is null)
                 return;
+            engineReplied = true;
 
             var message = ParseObject(line);
             if (message is not null && IsOpenAiChildServerRequest(message))

@@ -258,6 +258,9 @@ $plan = & $module {
         upstreamFileName = [string]$upstream.FileName
         upstreamPrefixArgs = @($upstream.PrefixArgs)
         catalogVersion = $catalogVersion
+        # The bridge may start from this plan again until one of these changes.
+        inputs = @((Split-Path -Parent (Get-AiCliDataPath -Relative 'local-model-set.json')),
+            (Get-AiCliAppPaths).ProfilesDir, (Get-AiCliAppPaths).SettingsFile)
         models = @($entries)
         legacyModels = @($legacyModels)
     }

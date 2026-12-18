@@ -38,7 +38,15 @@ internal static class Program
         }
 
         if (isAppServer)
-            return await RpcTransport.RunAsync(plan.Json, args).ConfigureAwait(false);
+        {
+            using var closing = new CancellationTokenSource();
+            var refresh = plan.FromLastRun ? DesktopPlan.RefreshForNextStartAsync(closing.Token) : Task.CompletedTask;
+            var exitCode = await RpcTransport.RunAsync(plan.Json, args).ConfigureAwait(false);
+            if (plan.FromLastRun && RpcTransport.EngineFailed) DesktopPlan.RequireFreshNextStart();
+            closing.Cancel();
+            await refresh.ConfigureAwait(false);
+            return exitCode;
+        }
 
         return await RunTransparentAsync(plan, args).ConfigureAwait(false);
     }
@@ -312,6 +320,9 @@ internal sealed class DesktopPlan
     public JsonObject Json { get; }
     public string UpstreamFileName { get; }
     public IReadOnlyList<string> UpstreamPrefixArgs { get; }
+    public bool FromLastRun { get; private set; }
+
+    private static string ScriptPath => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "GetDesktopModelPlan.ps1"));
 
     internal static DesktopPlan ForExecutable(string path) => new(new JsonObject(), path, Array.Empty<string>());
 
@@ -325,24 +336,46 @@ internal sealed class DesktopPlan
             return Parse(jsonText);
         }
 
-        var scriptPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "GetDesktopModelPlan.ps1"));
+        // A fresh plan takes about a minute, minutes after a Desktop update. Start from the
+        // last complete one while it still fits and compute the next one in the background.
+        if (LoadLastComplete(sameModels: !upstreamOnly, out var newEngine) is { } last &&
+            (upstreamOnly || !newEngine || await AdaptToNewEngineAsync(last).ConfigureAwait(false)))
+        {
+            last.FromLastRun = !upstreamOnly;
+            if (!upstreamOnly) Log("Info", $"starts from its last complete launch plan{(newEngine ? " with the engine of the updated Desktop package" : "")}");
+            return last;
+        }
+
         try
         {
-            var plan = Parse(await ExportPlanAsync(scriptPath, upstreamOnly).ConfigureAwait(false));
-            if (!upstreamOnly) SaveComplete(plan.Json);
+            var started = DateTime.UtcNow;
+            var plan = Parse(await ExportPlanAsync(ScriptPath, upstreamOnly).ConfigureAwait(false));
+            if (!upstreamOnly) SaveComplete(plan.Json, started);
             return plan;
         }
         catch (Exception ex)
         {
             // Producing a plan involves the Store package, several engines, PowerShell, file
             // locks and the network. A failure there must not decide whether Desktop opens.
-            var fallback = upstreamOnly
-                ? RegisteredPackageEngine.Find() is { } engine ? ForExecutable(engine) : null
-                : LoadLastComplete();
+            var fallback = LoadLastComplete(sameModels: false, out _) ??
+                (upstreamOnly && RegisteredPackageEngine.Find() is { } engine ? ForExecutable(engine) : null);
             if (fallback is null) throw;
-            ReportFallback(upstreamOnly, ex);
+            Log("Warn", $"could not compute a launch plan and uses the last one ({ex.GetType().Name}: {ex.Message})");
             return fallback;
         }
+    }
+
+    public static async Task RefreshForNextStartAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            // Leave the disk and CPU to Desktop while it is still opening.
+            await Task.Delay(TimeSpan.FromSeconds(90), cancellationToken).ConfigureAwait(false);
+            var started = DateTime.UtcNow;
+            SaveComplete(Parse(await ExportPlanAsync(ScriptPath, false, cancellationToken, background: true).ConfigureAwait(false)).Json, started);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Log("Warn", $"could not compute the launch plan for the next start ({ex.GetType().Name}: {ex.Message})"); }
     }
 
     // <install root>\releases\<release id>\bridge\; build and test layouts have no install root.
@@ -351,40 +384,105 @@ internal sealed class DesktopPlan
 
     private static string? LastCompletePath => InstallRoot is { } root ? Path.Combine(root, "last-plan.json") : null;
 
-    private static void SaveComplete(JsonObject plan)
+    private static void SaveComplete(JsonObject plan, DateTime startedUtc)
     {
         if (LastCompletePath is not { } path) return;
+        try
+        {
+            // Model configuration edited while the script ran may be missing from its result.
+            if (InputFiles(plan).Any(file => file.LastWriteTimeUtc > startedUtc)) return;
+            var saved = (JsonObject)plan.DeepClone();
+            saved["packageEngine"] = RegisteredPackageEngine.Find();
+            saved["engineStamp"] = Stamp([new FileInfo(saved["upstreamFileName"]!.GetValue<string>())]);
+            saved["inputStamp"] = InputStamp(saved);
+            Write(path, saved);
+        }
+        catch (Exception ex) { Log("Warn", $"could not keep its launch plan for the next start ({ex.GetType().Name}: {ex.Message})"); }
+    }
+
+    private static void Write(string path, JsonObject saved)
+    {
         var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
-            File.WriteAllText(temporary, plan.ToJsonString());
+            File.WriteAllText(temporary, saved.ToJsonString());
             File.Move(temporary, path, overwrite: true);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            try { File.Delete(temporary); } catch { }
-        }
+        finally { try { File.Delete(temporary); } catch { } }
     }
 
-    private static DesktopPlan? LoadLastComplete()
+    // The plan stays available as a last resort, but the next start computes a new one first.
+    public static void RequireFreshNextStart()
     {
+        try
+        {
+            if (LastCompletePath is not { } path || !File.Exists(path)) return;
+            var saved = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+            saved["inputStamp"] = null;
+            Write(path, saved);
+            Log("Warn", "engine did not start or exited before replying; the next start computes a new launch plan");
+        }
+        catch { }
+    }
+
+    // The engine reads model details only while starting. Keep an official list that changed
+    // while Desktop was open, so that one restart is enough to use a new model fully.
+    public static void SaveOfficialModels(JsonObject runningPlan, JsonArray models)
+    {
+        try
+        {
+            if (LastCompletePath is not { } path || !File.Exists(path)) return;
+            var saved = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+            // Another engine version may be offered another list; that one was fetched with the plan.
+            if (saved["upstreamFileName"]?.GetValue<string>() != runningPlan["upstreamFileName"]?.GetValue<string>()) return;
+            saved["upstreamModels"] = models.DeepClone();
+            Write(path, saved);
+        }
+        catch { }
+    }
+
+    private static IEnumerable<FileInfo> InputFiles(JsonObject plan) =>
+        (plan["inputs"] as JsonArray ?? []).Select(node => node!.GetValue<string>()).SelectMany(path => Directory.Exists(path)
+            ? new DirectoryInfo(path).EnumerateFiles("*", SearchOption.AllDirectories).OrderBy(file => file.FullName, StringComparer.Ordinal)
+            : Enumerable.Repeat(new FileInfo(path), 1));
+
+    private static string Stamp(IEnumerable<FileInfo> files) =>
+        string.Join("|", files.Select(file => $"{file.FullName}:{(file.Exists ? $"{file.Length}:{file.LastWriteTimeUtc.Ticks}" : "missing")}"));
+
+    // Another bridge release may read or write plans differently, so it starts with its own.
+    private static string InputStamp(JsonObject plan) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+        Encoding.UTF8.GetBytes(AppContext.BaseDirectory + "|" + Stamp(InputFiles(plan)))));
+
+    private static DesktopPlan? LoadLastComplete(bool sameModels, out bool newEngine)
+    {
+        newEngine = false;
         try
         {
             if (LastCompletePath is not { } path || !File.Exists(path)) return null;
             var plan = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
-            if (RegisteredPackageEngine.Find() is { } packaged)
+            if (sameModels && plan["inputStamp"]?.GetValue<string>() != InputStamp(plan)) return null;
+            var saved = plan["upstreamFileName"]!.GetValue<string>();
+            var packaged = RegisteredPackageEngine.Find();
+            // After a Desktop update the saved engine may be too old or gone. The engine Desktop
+            // ships always matches it, and the startup preflight already runs it.
+            newEngine = packaged is not null && (packaged != plan["packageEngine"]?.GetValue<string>() ||
+                Stamp([new FileInfo(saved)]) != plan["engineStamp"]?.GetValue<string>());
+            if (newEngine)
             {
-                // The saved engine may be gone or too old after a Desktop update. The engine
-                // Desktop ships always matches it, and the startup preflight already runs it.
-                var saved = plan["upstreamFileName"]!.GetValue<string>();
                 plan["upstreamFileName"] = packaged;
                 plan["upstreamPrefixArgs"] = new JsonArray();
                 plan["catalogVersion"] = null;
-                foreach (var model in plan["models"]!.AsArray())
+            }
+            else if (!File.Exists(saved)) return null;
+            foreach (var model in plan["models"]!.AsArray())
+            {
+                if (model?["provider"]?["auth"]?["args"] is not JsonArray args) continue;
+                for (var i = 0; i < args.Count; i++)
                 {
-                    if (model?["provider"]?["auth"]?["args"] is not JsonArray args) continue;
-                    for (var i = 0; i < args.Count; i++)
-                        if (args[i]?.GetValue<string>() == saved) args[i] = packaged;
+                    var arg = args[i]?.GetValue<string>();
+                    if (newEngine && arg == saved) args[i] = packaged;
+                    else if (arg is not null && Path.GetFileName(arg) == "GetDesktopProviderToken.ps1")
+                        args[i] = Path.Combine(Path.GetDirectoryName(ScriptPath)!, "GetDesktopProviderToken.ps1");
                 }
             }
             return Parse(plan.ToJsonString());
@@ -392,13 +490,34 @@ internal sealed class DesktopPlan
         catch { return null; }
     }
 
-    private static void ReportFallback(bool upstreamOnly, Exception reason)
+    // Official models often arrive together with a Desktop update. Ask the new engine for its
+    // online list (offline, the saved list stays), then whether it can load the merged result.
+    private static async Task<bool> AdaptToNewEngineAsync(DesktopPlan plan)
+    {
+        try
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            if ((await ReloadCatalogAsync(plan.Json, limit.Token).ConfigureAwait(false))["upstreamModels"] is JsonArray { Count: > 0 } official)
+                plan.Json["upstreamModels"] = official.DeepClone();
+        }
+        catch { }
+        try
+        {
+            using var process = Program.CreateProcess(plan, ["debug", "models", "-c",
+                "model_catalog_json=" + JsonSerializer.Serialize(new ModelRouter(plan.Json).StartupCatalogPath)], redirect: true);
+            process.StartInfo.Environment["CODEX_HOME"] = plan.Json["codexHome"]!.GetValue<string>();
+            return (await CaptureAsync(process, TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false)).Contains("\"models\"", StringComparison.Ordinal);
+        }
+        catch { return false; }
+    }
+
+    private static void Log(string level, string message)
     {
         if (InstallRoot is not { } root) return;
         try
         {
             File.AppendAllText(Path.Combine(root, "..", "logs", $"aicli-{DateTime.Now:yyyyMMdd}.log"),
-                $"{DateTime.UtcNow:O} [Warn] Codex Desktop bridge uses {(upstreamOnly ? "the packaged engine" : "its last complete launch plan")} ({reason.GetType().Name}: {reason.Message}){Environment.NewLine}");
+                $"{DateTime.UtcNow:O} [{level}] Codex Desktop bridge {message}{Environment.NewLine}");
         }
         catch { }
     }
@@ -414,7 +533,7 @@ internal sealed class DesktopPlan
         var home = startupPlan["codexHome"]!.GetValue<string>();
         using var process = Program.CreateProcess(startupPlan, ["debug", "models"], redirect: true);
         process.StartInfo.Environment["CODEX_HOME"] = home;
-        await CaptureAsync(process, TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+        await CaptureAsync(process, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
         var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "GetDesktopModelPlan.ps1"));
         return JsonNode.Parse(await ExportPlanAsync(script, false, cancellationToken, catalogHome: home,
                 catalogVersion: startupPlan["catalogVersion"]?.GetValue<string>())
@@ -432,7 +551,7 @@ internal sealed class DesktopPlan
     }
 
     private static async Task<string> ExportPlanAsync(string scriptPath, bool upstreamOnly, CancellationToken cancellationToken = default,
-        string? resolveModel = null, string? effort = null, string? catalogHome = null, string? catalogVersion = null)
+        string? resolveModel = null, string? effort = null, string? catalogHome = null, string? catalogVersion = null, bool background = false)
     {
         if (!File.Exists(scriptPath))
             throw new FileNotFoundException("The desktop launch-plan script is unavailable.");
@@ -470,13 +589,15 @@ internal sealed class DesktopPlan
         }
         else if (upstreamOnly) process.StartInfo.ArgumentList.Add("-UpstreamOnly");
 
-        return await CaptureAsync(process, TimeSpan.FromSeconds(upstreamOnly ? 30 : 300), cancellationToken).ConfigureAwait(false);
+        return await CaptureAsync(process, TimeSpan.FromSeconds(upstreamOnly ? 30 : background ? 900 : 300), cancellationToken, background).ConfigureAwait(false);
     }
 
-    private static async Task<string> CaptureAsync(Process process, TimeSpan timeLimit, CancellationToken cancellationToken)
+    private static async Task<string> CaptureAsync(Process process, TimeSpan timeLimit, CancellationToken cancellationToken, bool background = false)
     {
         if (!process.Start())
             throw new InvalidOperationException("The desktop plan helper did not start.");
+        // Children inherit this class, including the engines the helper runs.
+        if (background) try { process.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
 
         ChildProcessLifetime lifetime;
         try
@@ -505,7 +626,8 @@ internal sealed class DesktopPlan
             }
             lifetime.Dispose();
             var stdout = await stdoutTask.ConfigureAwait(false);
-            var stderr = await stderrTask.ConfigureAwait(false);
+            // PowerShell colors its errors even when they are redirected.
+            var stderr = System.Text.RegularExpressions.Regex.Replace(await stderrTask.ConfigureAwait(false), "\x1b\\[[0-9;]*m", "");
             if (process.ExitCode != 0)
                 throw new InvalidOperationException("The desktop plan helper failed: " +
                     (stderr.Split('\n').Select(line => line.Trim(' ', '|', '~', '\r')).LastOrDefault(line => line.Length > 0) ?? $"exit code {process.ExitCode}"));

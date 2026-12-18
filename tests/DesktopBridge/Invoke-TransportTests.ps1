@@ -498,6 +498,8 @@ $testContainer = {
                     AICLI_TEST_OPENAI_CHILD_RESULT_FILE = $resultPath
                     AICLI_TEST_OPENAI_CHILD_AGENT_TYPE = 'gpt6_astra_high_protected_judgment'
                     AICLI_TEST_OPENAI_CHILD_MODEL = 'gpt-6-astra'
+                    # The evidence fields are under test here, not this PC's model succession.
+                    AICLI_MODEL_ROUTING_PROVIDER = ''
                     AICLI_TEST_OPENAI_CHILD_EFFORT = 'high'
                 }
 

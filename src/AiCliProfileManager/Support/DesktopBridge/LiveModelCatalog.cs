@@ -9,13 +9,17 @@ using System.Text.Json.Nodes;
 internal sealed class LiveModelCatalog
 {
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(1);
-    private static readonly TimeSpan RefreshTimeout = TimeSpan.FromSeconds(15);
+    // A refresh starts two engines and PowerShell, which takes longer than a menu should wait
+    // on a busy PC. It then finishes on its own and serves the next request.
+    private static readonly TimeSpan RefreshWait = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan RefreshLimit = TimeSpan.FromMinutes(2);
     private readonly JsonObject startupPlan;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly Dictionary<string, Snapshot> snapshots = new(StringComparer.Ordinal);
     private readonly Queue<string> snapshotOrder = new();
     private Snapshot? current;
     private JsonArray? advertisedOfficial;
+    private Task<(JsonArray Official, JsonObject List)?>? refreshing;
     private DateTimeOffset refreshAfter = DateTimeOffset.UtcNow + RefreshInterval;
     private string sourceStamp;
     private sealed record Snapshot(string Id, JsonObject Result, JsonObject[] Models);
@@ -68,31 +72,20 @@ internal sealed class LiveModelCatalog
             if (current is null)
                 current = Save(await ReadAllAsync(callUpstream).ConfigureAwait(false));
 
-            var stamp = GetSourceStamp();
-            if (DateTimeOffset.UtcNow >= refreshAfter || stamp != sourceStamp)
+            if (refreshing is null && (DateTimeOffset.UtcNow >= refreshAfter || GetSourceStamp() != sourceStamp))
+                refreshing = RefreshAsync(cancellationToken);
+            if (refreshing is not null)
             {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeout.CancelAfter(RefreshTimeout);
                 try
                 {
-                    var fresh = await DesktopPlan.ReloadCatalogAsync(startupPlan, timeout.Token).ConfigureAwait(false);
-                    if (fresh["upstreamModels"] is not JsonArray official || official.Count == 0 ||
-                        !string.Equals(fresh["codexHome"]?.GetValue<string>(),
-                            startupPlan["codexHome"]?.GetValue<string>(), StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException("No valid official catalog was returned.");
-
-                    if (!JsonNode.DeepEquals(official, advertisedOfficial))
+                    if (await refreshing.WaitAsync(RefreshWait, cancellationToken).ConfigureAwait(false) is { } fresh)
                     {
-                        // Preserve both the running engine and all startup routing.
-                        var candidate = (JsonObject)startupPlan.DeepClone();
-                        candidate["upstreamModels"] = official.DeepClone();
-                        var converter = new ModelRouter(candidate); // validates ID collisions
-                        var result = await ConvertWithNativeEngineAsync(candidate,
-                            converter.StartupCatalogPath!, timeout.Token).ConfigureAwait(false);
-                        current = Save(result);
-                        advertisedOfficial = official;
+                        current = Save(fresh.List);
+                        advertisedOfficial = fresh.Official;
+                        DesktopPlan.SaveOfficialModels(startupPlan, fresh.Official);
                     }
                 }
+                catch (TimeoutException) when (!refreshing.IsCompleted) { return Page(current, includeHidden, 0, limit); }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception ex)
                 {
@@ -100,12 +93,33 @@ internal sealed class LiveModelCatalog
                 }
                 // Debounce failures as well as successes. A broken source must not
                 // launch a new process for every menu render.
+                refreshing = null;
                 sourceStamp = GetSourceStamp();
                 refreshAfter = DateTimeOffset.UtcNow + RefreshInterval;
             }
             return Page(current, includeHidden, 0, limit);
         }
         finally { gate.Release(); }
+    }
+
+    // Null when the official list did not change.
+    private async Task<(JsonArray Official, JsonObject List)?> RefreshAsync(CancellationToken cancellationToken)
+    {
+        // Own copy: later requests read the startup plan while this still runs.
+        var candidate = (JsonObject)startupPlan.DeepClone();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(RefreshLimit);
+        var fresh = await DesktopPlan.ReloadCatalogAsync(candidate, timeout.Token).ConfigureAwait(false);
+        if (fresh["upstreamModels"] is not JsonArray official || official.Count == 0 ||
+            !string.Equals(fresh["codexHome"]?.GetValue<string>(),
+                candidate["codexHome"]?.GetValue<string>(), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("No valid official catalog was returned.");
+        if (JsonNode.DeepEquals(official, advertisedOfficial)) return null;
+
+        // Preserve both the running engine and all startup routing.
+        candidate["upstreamModels"] = official.DeepClone();
+        var converter = new ModelRouter(candidate); // validates ID collisions
+        return (official, await ConvertWithNativeEngineAsync(candidate, converter.StartupCatalogPath!, timeout.Token).ConfigureAwait(false));
     }
 
     private Snapshot Save(JsonObject result)
