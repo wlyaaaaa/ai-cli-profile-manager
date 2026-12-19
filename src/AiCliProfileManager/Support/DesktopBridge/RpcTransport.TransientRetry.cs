@@ -69,8 +69,7 @@ internal sealed partial class RpcTransport
     {
         var ended = System.Diagnostics.Stopwatch.StartNew();
         await Task.Yield(); // No filesystem work or waiting in the upstream notification reader.
-        var state = Path.GetDirectoryName(Environment.GetEnvironmentVariable("EAGENT_AI_TURN_EVENTS") ??
-            @"E:\Data\RemoteComputerMCP\state\cockpit-dispatch-events.jsonl")!;
+        var state = Path.GetDirectoryName(Environment.GetEnvironmentVariable("EAGENT_AI_TURN_EVENTS") ?? DefaultTurnEventsPath)!;
         var stem = Path.Combine(state, "codex-transient-retry", $"{threadId}.{retry.TurnId}");
         var accepted = false;
         string? retryTurnId = null;

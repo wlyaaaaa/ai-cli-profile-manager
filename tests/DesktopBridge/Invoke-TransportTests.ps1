@@ -195,6 +195,34 @@ $testContainer = {
     }
 
     Describe 'Codex desktop bridge stdio transport' {
+        It 'records forwarded owner approvals only and closes them by request id or engine exit' {
+            $root = New-TestRoot
+            $plan = New-DesktopBridgePlan -Root $root -Mode '--fake-app-server' -ModelState Valid
+            $events = Join-Path $root 'events.jsonl'
+            [IO.File]::WriteAllText($events, '')
+            $process = New-BridgeProcess -Executable $script:BridgePath -PlanPath $plan.Path -Arguments @('app-server', '--stdio') -Environment @{ EAGENT_AI_TURN_EVENTS = $events }
+            try {
+                $thread = [Guid]::NewGuid().ToString()
+                $nativeParams = @{ threadId = $thread; mode = 'form'; serverName = 'codex_app'; _meta = @{ codex_approval_kind = 'mcp_tool_call'; tool_name = 'send_message_to_thread' }; command = 'keep-on-desktop' }
+                $messages = @(
+                    @{ id = 101; method = 'item/tool/requestUserInput'; params = $nativeParams }
+                    @{ id = 102; method = 'mcpServer/elicitation/request'; params = $nativeParams }
+                    @{ id = 103; method = 'item/commandExecution/requestApproval'; params = $nativeParams }
+                    @{ method = 'serverRequest/resolved'; params = @{ threadId = $thread; requestId = 103 } }
+                )
+                Write-BridgeLine $process (@{ id = 20; method = 'test/approval-notices'; params = @{ messages = $messages } } | ConvertTo-Json -Depth 9 -Compress)
+                foreach ($message in $messages) { (Read-BridgeLine $process | ConvertFrom-Json).method | Should -Be $message.method }
+                (Read-BridgeLine $process | ConvertFrom-Json).result | Should -Be '1'
+                $process.StandardInput.Close()
+                $process.WaitForExit(5000) | Should -BeTrue
+                $rows = @(Get-Content -LiteralPath $events | Where-Object { $_ } | ConvertFrom-Json)
+                ($rows.action -join ',') | Should -Be 'wait,wait,reply,reply'
+                $rows[1].question_id | Should -Be $rows[2].question_id
+                $rows[0].question_id | Should -Be $rows[3].question_id
+                (Get-Content -Raw -LiteralPath $events) | Should -Not -Match 'keep-on-desktop'
+            } finally { Stop-BridgeProcess $process }
+        }
+
         It 'routes app-server after global option values and hides internal replies while passing requests and server replies' {
             $root = New-TestRoot
             $plan = New-DesktopBridgePlan -Root $root -Mode '--fake-app-server' -ModelState Valid

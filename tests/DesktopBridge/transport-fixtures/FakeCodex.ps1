@@ -74,6 +74,10 @@ while ($null -ne ($requestLine = [Console]::In.ReadLine())) {
         continue
     }
     switch ([string]$request.method) {
+        'test/approval-notices' {
+            foreach ($message in $request.params.messages) { $null = Write-FakeRpcLine $message }
+            $null = Write-FakeRpcLine @{ id = $request.id; result = $env:AICLI_DESKTOP_APPROVAL_NOTICES }
+        }
         'model/list' {
             $catalogArg = @($forwardedArgs | Where-Object { $_ -like 'model_catalog_json=*' } | Select-Object -Last 1)
             $catalog = $null
