@@ -285,6 +285,16 @@ $testContainer = {
         }
 
         It 'refreshes official membership without restarting or dropping managed models and pins pagination' {
+            function Write-RefreshPlan([string]$Json) {
+                # A background refresh can still hold the fixture open for reading.
+                for ($attempt = 0; ; $attempt++) {
+                    try { [IO.File]::WriteAllText($plan.Path, $Json, $script:Utf8NoBom); return }
+                    catch [IO.IOException] {
+                        if (($_.Exception.HResult -band 0xffff) -ne 32 -or $attempt -ge 10) { throw }
+                        Start-Sleep -Milliseconds 20
+                    }
+                }
+            }
             $root = New-TestRoot
             $plan = New-DesktopBridgePlan -Root $root -Mode '--fake-app-server' -ModelState Valid
             $data = Get-Content $plan.Path -Raw | ConvertFrom-Json -AsHashtable
@@ -310,7 +320,7 @@ $testContainer = {
                 $hidden.visibility = 'hide'
                 $data.upstreamModels = @($official, $hidden)
                 $data.models = @() # refreshed official discovery cannot erase startup managed models
-                [IO.File]::WriteAllText($plan.Path, ($data | ConvertTo-Json -Depth 100 -Compress), $script:Utf8NoBom)
+                Write-RefreshPlan ($data | ConvertTo-Json -Depth 100 -Compress)
                 $until = [DateTime]::UtcNow.AddMinutes(2)
                 do {
                     Write-BridgeLine $process '{"id":"new-page","method":"model/list","params":{"includeHidden":true}}'
@@ -346,7 +356,7 @@ $testContainer = {
                         else { $data.upstreamModels = @() }
                         $json = $data | ConvertTo-Json -Depth 100 -Compress
                     }
-                    [IO.File]::WriteAllText($plan.Path, $json, $script:Utf8NoBom)
+                    Write-RefreshPlan $json
                     Write-BridgeLine $process '{"id":"fallback","method":"model/list","params":{"includeHidden":true}}'
                     $fallback = Read-BridgeLine $process | ConvertFrom-Json
                     ($fallback.result.data | ConvertTo-Json -Depth 50 -Compress) | Should -Be ($after.result.data | ConvertTo-Json -Depth 50 -Compress)
