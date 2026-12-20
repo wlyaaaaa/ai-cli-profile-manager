@@ -284,7 +284,7 @@ function Register-LocalProviders($Plan) {
         if ($match.Success) { $updated = $updated.Substring(0, $match.Index) + $body + $updated.Substring($match.Index + $match.Length) }
         else { $updated = $updated.TrimEnd() + "`r`n`r`n" + $body }
     }
-    if ($updated -ceq $original) { return }
+    if ([string]::Equals($updated.Replace("`r`n", "`n"), $original.Replace("`r`n", "`n"), [StringComparison]::Ordinal)) { return }
     $backupRoot = Join-Path $InstallRoot 'backups'
     [IO.Directory]::CreateDirectory($backupRoot) | Out-Null
     $backup = Join-Path $backupRoot ('config-before-desktop-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfff') + '.toml')
