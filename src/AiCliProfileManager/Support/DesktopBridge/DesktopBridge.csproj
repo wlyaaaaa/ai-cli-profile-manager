@@ -2,6 +2,8 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
+    <!-- Enable can ask this version to compute and retain the installed plan in one pass. -->
+    <FileVersion>1.1.0.0</FileVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>AiCli.CodexDesktopBridge</AssemblyName>

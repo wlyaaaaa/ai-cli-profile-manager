@@ -9,9 +9,6 @@ using System.Text.Json.Nodes;
 internal sealed class LiveModelCatalog
 {
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(1);
-    // A refresh starts two engines and PowerShell, which takes longer than a menu should wait
-    // on a busy PC. It then finishes on its own and serves the next request.
-    private static readonly TimeSpan RefreshWait = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan RefreshLimit = TimeSpan.FromMinutes(2);
     private readonly JsonObject startupPlan;
     private readonly SemaphoreSlim gate = new(1, 1);
@@ -19,7 +16,7 @@ internal sealed class LiveModelCatalog
     private readonly Queue<string> snapshotOrder = new();
     private Snapshot? current;
     private JsonArray? advertisedOfficial;
-    private Task<(JsonArray Official, JsonObject List)?>? refreshing;
+    private Task? refreshing;
     private DateTimeOffset refreshAfter = DateTimeOffset.UtcNow + RefreshInterval;
     private string sourceStamp;
     private sealed record Snapshot(string Id, JsonObject Result, JsonObject[] Models);
@@ -72,34 +69,45 @@ internal sealed class LiveModelCatalog
             if (current is null)
                 current = Save(await ReadAllAsync(callUpstream).ConfigureAwait(false));
 
-            if (refreshing is null && (DateTimeOffset.UtcNow >= refreshAfter || GetSourceStamp() != sourceStamp))
-                refreshing = RefreshAsync(cancellationToken);
-            if (refreshing is not null)
-            {
-                try
-                {
-                    if (await refreshing.WaitAsync(RefreshWait, cancellationToken).ConfigureAwait(false) is { } fresh)
-                    {
-                        current = Save(fresh.List);
-                        advertisedOfficial = fresh.Official;
-                        DesktopPlan.SaveOfficialModels(startupPlan, fresh.Official);
-                    }
-                }
-                catch (TimeoutException) when (!refreshing.IsCompleted) { return Page(current, includeHidden, 0, limit); }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                catch (Exception ex)
-                {
-                    await Program.WriteErrorAsync($"Desktop model catalog refresh failed ({ex.GetType().Name}); keeping the last complete model list.").ConfigureAwait(false);
-                }
-                // Debounce failures as well as successes. A broken source must not
-                // launch a new process for every menu render.
-                refreshing = null;
-                sourceStamp = GetSourceStamp();
-                refreshAfter = DateTimeOffset.UtcNow + RefreshInterval;
-            }
+            // Start even the synchronous part (copying the plan and starting a process)
+            // off the request path. The token belongs to the bridge, not one menu request.
+            if (refreshing is not { IsCompleted: false } && (DateTimeOffset.UtcNow >= refreshAfter || GetSourceStamp() != sourceStamp))
+                refreshing = Task.Run(() => PublishRefreshAsync(cancellationToken));
             return Page(current, includeHidden, 0, limit);
         }
         finally { gate.Release(); }
+    }
+
+    private async Task PublishRefreshAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (await RefreshAsync(cancellationToken).ConfigureAwait(false) is not { } fresh) return;
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                current = Save(fresh.List);
+                advertisedOfficial = fresh.Official;
+            }
+            finally { gate.Release(); }
+            DesktopPlan.SaveOfficialModels(startupPlan, fresh.Official);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            await Program.WriteErrorAsync($"Desktop model catalog refresh failed ({ex.GetType().Name}); keeping the last complete model list.").ConfigureAwait(false);
+        }
+        finally
+        {
+            // Debounce failures too. A broken source must not start a process for every render.
+            await gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                sourceStamp = GetSourceStamp();
+                refreshAfter = DateTimeOffset.UtcNow + RefreshInterval;
+            }
+            finally { gate.Release(); }
+        }
     }
 
     // Null when the official list did not change.
