@@ -14,6 +14,20 @@ internal static class Program
 
     internal static async Task<int> RunAsync(string[] args, Func<string?>? packageEngine = null)
     {
+        if (args is ["--aicli-prepare-desktop-plan"])
+        {
+            try
+            {
+                var prepared = await DesktopPlan.PrepareForEnableAsync().ConfigureAwait(false);
+                await Console.OpenStandardOutput().WriteAsync(JsonSerializer.SerializeToUtf8Bytes(prepared)).ConfigureAwait(false);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                await WriteErrorAsync($"Could not prepare the desktop launch plan: {ex.Message}").ConfigureAwait(false);
+                return 1;
+            }
+        }
         var isAppServer = IsAppServerInvocation(args, out var startupCommand);
         if (startupCommand && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(PlanFixtureEnvironmentVariable)))
         {
@@ -326,6 +340,17 @@ internal sealed class DesktopPlan
 
     internal static DesktopPlan ForExecutable(string path) => new(new JsonObject(), path, Array.Empty<string>());
 
+    // Enable always validates this release's exporter. Never use a fixture or an older plan here.
+    internal static async Task<JsonObject> PrepareForEnableAsync()
+    {
+        var started = DateTime.UtcNow;
+        var plan = Parse(await ExportPlanAsync(ScriptPath, false).ConfigureAwait(false)).Json;
+        if (plan["models"] is not JsonArray { Count: > 0 } || plan["upstreamModels"] is not JsonArray { Count: > 0 })
+            throw new InvalidOperationException("Installed desktop discovery returned an incomplete model list.");
+        SaveComplete(plan, started);
+        return plan;
+    }
+
     public static async Task<DesktopPlan> LoadAsync(bool upstreamOnly = false)
     {
         var fixture = Environment.GetEnvironmentVariable(Program.PlanFixtureEnvironmentVariable);
@@ -485,7 +510,7 @@ internal sealed class DesktopPlan
                         args[i] = Path.Combine(Path.GetDirectoryName(ScriptPath)!, "GetDesktopProviderToken.ps1");
                 }
             }
-            return Parse(plan.ToJsonString());
+            return Parse(plan);
         }
         catch { return null; }
     }
@@ -661,6 +686,11 @@ internal sealed class DesktopPlan
             throw new InvalidOperationException("The launch-plan script did not return a JSON object.");
         }
 
+        return Parse(plan);
+    }
+
+    private static DesktopPlan Parse(JsonObject plan)
+    {
         var schemaVersion = plan["schemaVersion"]?.GetValue<int>();
         var codexHome = plan["codexHome"]?.GetValue<string>();
         var executable = plan["upstreamFileName"]?.GetValue<string>();

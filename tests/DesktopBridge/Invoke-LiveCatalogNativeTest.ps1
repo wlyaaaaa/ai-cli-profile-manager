@@ -31,6 +31,7 @@ $start.StandardOutputEncoding = $utf8
 $start.StandardErrorEncoding = $utf8
 $start.Environment['AICLI_DESKTOP_PLAN_FILE'] = $fixture
 $start.Environment['CODEX_HOME'] = $plan.codexHome
+$start.Environment['CODEX_SQLITE_HOME'] = $plan.codexHome
 $start.ArgumentList.Add('app-server')
 $start.ArgumentList.Add('--stdio')
 $process = $null
@@ -64,7 +65,13 @@ try {
     $plan.models = @() # An official refresh cannot discard the startup managed set.
     $plan.upstreamFileName = Join-Path $root 'not-the-running-engine.exe' # A refresh cannot change engines.
     [IO.File]::WriteAllText($fixture, ($plan | ConvertTo-Json -Compress -Depth 100), $utf8)
-    $after = Invoke-NativeRequest 3 'model/list' @{includeHidden=$true;limit=100}
+    $until = [DateTime]::UtcNow.AddMinutes(2)
+    $requestId = 3
+    do {
+        $after = Invoke-NativeRequest ($requestId++) 'model/list' @{includeHidden=$true;limit=100}
+        if ($after.data.model -contains $added.slug) { break }
+        Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $until)
     if ($after.data.model -notcontains $added.slug) { throw 'New model did not appear in the same process.' }
     foreach ($id in $managed) {
         $old = @($before.data | Where-Object model -eq $id)

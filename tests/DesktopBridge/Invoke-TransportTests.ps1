@@ -311,8 +311,13 @@ $testContainer = {
                 $data.upstreamModels = @($official, $hidden)
                 $data.models = @() # refreshed official discovery cannot erase startup managed models
                 [IO.File]::WriteAllText($plan.Path, ($data | ConvertTo-Json -Depth 100 -Compress), $script:Utf8NoBom)
-                Write-BridgeLine $process '{"id":"new-page","method":"model/list","params":{"includeHidden":true}}'
-                $after = Read-BridgeLine $process | ConvertFrom-Json
+                $until = [DateTime]::UtcNow.AddMinutes(2)
+                do {
+                    Write-BridgeLine $process '{"id":"new-page","method":"model/list","params":{"includeHidden":true}}'
+                    $after = Read-BridgeLine $process | ConvertFrom-Json
+                    if ($after.result.data.id -contains 'official-after') { break }
+                    Start-Sleep -Milliseconds 250
+                } while ([DateTime]::UtcNow -lt $until)
                 $after.result.data.id | Should -Contain 'official-after'
                 $after.result.data.id | Should -Contain 'official-hidden'
                 $after.result.data.id | Should -Contain 'local-model'

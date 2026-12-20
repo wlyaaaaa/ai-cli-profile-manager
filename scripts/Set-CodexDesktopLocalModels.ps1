@@ -80,11 +80,19 @@ function Set-UserDesktopEntry([AllowNull()][string]$Value) {
 }
 
 function Invoke-Utf8JsonPowerShellFile {
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, [string]$Bridge)
 
-    $pwsh = Get-Command pwsh -ErrorAction Stop
     $start = [Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = $pwsh.Source
+    if ($Bridge -and (Get-Item -LiteralPath $Bridge).VersionInfo.FileVersionRaw -ge [version]'1.1.0.0') {
+        $start.FileName = $Bridge
+        $start.ArgumentList.Add('--aicli-prepare-desktop-plan')
+    } else {
+        # Registered releases predating the prepare command still support rollback.
+        $start.FileName = (Get-Command pwsh -ErrorAction Stop).Source
+        foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', [IO.Path]::GetFullPath($Path))) {
+            [void]$start.ArgumentList.Add([string]$arg)
+        }
+    }
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
@@ -95,9 +103,6 @@ function Invoke-Utf8JsonPowerShellFile {
     # delimiter bytes.
     $start.StandardOutputEncoding = $utf8
     $start.StandardErrorEncoding = $utf8
-    foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', [IO.Path]::GetFullPath($Path))) {
-        [void]$start.ArgumentList.Add([string]$arg)
-    }
     $process = [Diagnostics.Process]::Start($start)
     try {
         $stdoutTask = $process.StandardOutput.ReadToEndAsync()
@@ -350,7 +355,7 @@ if ($Mode -eq 'Build') {
         }
     }
     # Validate the installed discovery route before changing the desktop entry.
-    $plan = Invoke-Utf8JsonPowerShellFile -Path $installedExporter
+    $plan = Invoke-Utf8JsonPowerShellFile -Path $installedExporter -Bridge $installedExe
     if (@($plan.models).Count -eq 0) { throw 'Installed local model discovery did not return the configured models.' }
     Register-LocalProviders $plan
     $previous = if ($null -ne $state -and $current -eq $state.executable) { $state.previousUserValue } else { $current }
