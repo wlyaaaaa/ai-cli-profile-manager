@@ -214,9 +214,6 @@ internal sealed partial class RpcTransport
             }
 
             var sequence = Interlocked.Increment(ref clientRequestNumber);
-            if (TryGetString(message["method"], out var method) && method == "thread/resume" &&
-                TryGetString(message["params"]?["threadId"], out var resumed))
-                desktopResumedThreads.TryAdd(resumed, 0);
             ObserveRetryClientRequest(message);
             var task = HandleClientRequestAsync(line, message, cancellationToken);
             requestTasks[sequence] = task;
@@ -241,23 +238,41 @@ internal sealed partial class RpcTransport
             : null;
         var originalRequest = (JsonObject)request.DeepClone();
 
+        JsonObject? readError = null;
+        async Task<JsonObject> ReadForRoutingAsync(string name, JsonObject args)
+        {
+            var response = await CallBoundedUpstreamAsync(name, args, cancellationToken).ConfigureAwait(false);
+            if (name == "thread/read") readError = response["error"] as JsonObject;
+            return response;
+        }
+
         JsonObject? routed;
         try
         {
             routed = method == "model/list" && liveModelCatalog is not null
                 ? await liveModelCatalog.ListAsync(originalParams,
                     (name, parameters) => CallUpstreamAsync(name, parameters, cancellationToken), cancellationToken).ConfigureAwait(false)
-                : await router.BeforeRequestAsync(request, CallUpstreamAsync).ConfigureAwait(false);
+                : await router.BeforeRequestAsync(request, ReadForRoutingAsync).ConfigureAwait(false);
         }
         catch (RpcException ex)
         {
-            await WriteClientLineAsync(CreateErrorResponse(externalId, ex.Code, ex.Message), cancellationToken).ConfigureAwait(false);
+            var response = CreateErrorResponse(externalId, ex.Code, ex.Message);
+            if (readError is not null) response["error"] = readError.DeepClone();
+            ExplainSessionFailure(method, response);
+            await WriteClientLineAsync(response, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            await WriteClientLineAsync(CreateErrorResponse(externalId, -32603,
+                "读取原对话或配置超时，本次请求尚未发送。请稍后重新打开原对话。"), cancellationToken).ConfigureAwait(false);
             return;
         }
         catch (Exception ex)
         {
             await Program.WriteErrorAsync($"Desktop bridge request handling failed ({ex.GetType().Name}).").ConfigureAwait(false);
-            await WriteClientLineAsync(CreateErrorResponse(externalId, -32603, "Desktop bridge request failed."), cancellationToken).ConfigureAwait(false);
+            await WriteClientLineAsync(CreateErrorResponse(externalId, -32603,
+                "桌面桥准备请求失败，本次请求尚未发送。请稍后再试。"), cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -353,8 +368,17 @@ internal sealed partial class RpcTransport
                     continue;
                 }
 
-                if (clientRequests.TryRemove(responseId, out var context))
+                if (clientRequests.TryGetValue(responseId, out var context))
                 {
+                    // Only a confirmed resume owns a subscription. Keep an in-flight
+                    // request visible until the confirmed ownership is recorded.
+                    if (message["result"] is JsonObject &&
+                        TryGetString(context.OriginalParams?["threadId"], out var subscribedThread))
+                    {
+                        if (context.Method == "thread/resume") desktopResumedThreads.TryAdd(subscribedThread, 0);
+                        if (context.Method == "thread/unsubscribe") desktopResumedThreads.TryRemove(subscribedThread, out _);
+                    }
+                    clientRequests.TryRemove(responseId, out _);
                     var beforeResponse = (JsonObject)message.DeepClone();
                     if (context.ExternalId is not null)
                         message["id"] = context.ExternalId.DeepClone();
@@ -367,12 +391,7 @@ internal sealed partial class RpcTransport
                         FilterBackgroundChildList(context.Method, message);
                         ObserveParentCancellation(context, message);
                         ObserveRetryResubscription(context, message);
-                        if (message["result"] is JsonObject &&
-                            TryGetString(context.OriginalParams?["threadId"], out var subscribedThread))
-                        {
-                            if (context.Method == "thread/resume") desktopResumedThreads.TryAdd(subscribedThread, 0);
-                            if (context.Method == "thread/unsubscribe") desktopResumedThreads.TryRemove(subscribedThread, out _);
-                        }
+                        ExplainSessionFailure(context.Method, message);
                     }
                     catch (Exception ex)
                     {
@@ -401,6 +420,16 @@ internal sealed partial class RpcTransport
         }
     }
 
+    private static void ExplainSessionFailure(string method, JsonObject response)
+    {
+        if (method is not ("thread/resume" or "turn/start" or "thread/fork") ||
+            response["error"] is not JsonObject error || !TryGetString(error["message"], out var reason)) return;
+        if (reason.StartsWith("thread ", StringComparison.Ordinal) && reason.EndsWith(" already has an active writer", StringComparison.Ordinal))
+            error["message"] = "原对话正在别处写入。请回到正在运行的窗口或父任务继续，或等它释放对话后再打开。" + reason;
+        else if (reason.StartsWith("session ", StringComparison.Ordinal) && reason.Contains(" is archived.", StringComparison.Ordinal))
+            error["message"] = "原对话已归档。如需接着聊，请先取消归档，再重新打开。" + reason;
+    }
+
     private void ObserveNativeChildCompletion(JsonObject message)
     {
         if (!TryGetString(message["method"], out var method) || message["params"] is not JsonObject parameters)
@@ -422,7 +451,9 @@ internal sealed partial class RpcTransport
         try
         {
             var response = await CallBoundedUpstreamAsync("thread/unsubscribe", new JsonObject { ["threadId"] = childId },
-                shutdown.Token, () => !desktopResumedThreads.ContainsKey(childId)).ConfigureAwait(false);
+                shutdown.Token, () => !clientRequests.Values.Any(request => request.Method == "thread/resume" &&
+                    TryGetString(request.OriginalParams?["threadId"], out var id) && id == childId) &&
+                    !desktopResumedThreads.ContainsKey(childId)).ConfigureAwait(false);
             if (response["error"] is not null)
                 await Program.WriteErrorAsync("Could not release a completed native Codex child subscription.").ConfigureAwait(false);
         }

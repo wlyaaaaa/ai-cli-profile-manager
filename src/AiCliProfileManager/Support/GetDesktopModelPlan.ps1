@@ -20,6 +20,18 @@ $OutputEncoding = $utf8
 if (-not (Test-Path -LiteralPath $ModulePath) -and -not $PSBoundParameters.ContainsKey('ModulePath')) {
     $ModulePath = 'AiCliProfileManager'
 }
+if ($ResolveModel -and -not $ReadCatalog -and -not $PSBoundParameters.ContainsKey('ModulePath')) {
+    # Every turn needs a fresh routing decision, not the CLI and all its adapters.
+    $root = if ($ModulePath -eq 'AiCliProfileManager') {
+        (Get-Module -ListAvailable -Name AiCliProfileManager | Select-Object -First 1).ModuleBase
+    } else { Split-Path -Parent $ModulePath }
+    if ($root) {
+        . (Join-Path $root 'Private\Paths.ps1')
+        . (Join-Path $root 'Private\ModelRouting.ps1')
+        Resolve-AiCliModelSelection -Model $ResolveModel -Effort $Effort | ConvertTo-Json -Depth 20 -Compress
+        return
+    }
+}
 $module = Import-Module -Name $ModulePath -Force -PassThru
 function Read-DesktopOfficialCatalog([string]$CodexHome, [string]$ClientVersion) {
     $cachePath = Join-Path $CodexHome 'models_cache.json'

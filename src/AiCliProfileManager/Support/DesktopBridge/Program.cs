@@ -546,8 +546,22 @@ internal sealed class DesktopPlan
             ?? Environment.GetEnvironmentVariable("AICLI_MODEL_ROUTING_PROVIDER", EnvironmentVariableTarget.User);
         if (string.IsNullOrEmpty(provider)) return new JsonObject { ["model"] = model, ["effort"] = effort };
         var script = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "GetDesktopModelPlan.ps1"));
-        return JsonNode.Parse(await ExportPlanAsync(script, true, resolveModel: model, effort: effort).ConfigureAwait(false))?.AsObject()
-            ?? throw new InvalidOperationException("Model resolver returned no selection.");
+        try
+        {
+            var selection = JsonNode.Parse(await ExportPlanAsync(script, true, resolveModel: model, effort: effort).ConfigureAwait(false))?.AsObject();
+            if (string.IsNullOrWhiteSpace(selection?["model"]?.GetValue<string>()))
+                throw new InvalidOperationException("Model resolver returned no selection.");
+            return selection;
+        }
+        catch (TimeoutException)
+        {
+            throw new RpcException(-32603, "检查模型配置超过 30 秒，本次请求尚未发送。请等电脑空闲后再试。");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or JsonException or System.ComponentModel.Win32Exception)
+        {
+            await Program.WriteErrorAsync($"Desktop model routing failed ({ex.GetType().Name}).").ConfigureAwait(false);
+            throw new RpcException(-32603, "桌面桥未能读取模型配置，本次请求尚未发送。请让 AI 检查 AICLI 和模型清单后再试。");
+        }
     }
 
     private static async Task<string> ExportPlanAsync(string scriptPath, bool upstreamOnly, CancellationToken cancellationToken = default,

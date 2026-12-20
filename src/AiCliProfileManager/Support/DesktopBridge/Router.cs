@@ -129,26 +129,34 @@ public sealed class ModelRouter
         var thread = Text(parameters, "threadId");
         var cached = thread is not null && threads.ContainsKey(thread);
         ThreadState? saved = thread is null || method == "thread/start" ? null : await ReadThreadAsync(thread, callUpstream);
+        JsonObject? MigrationError(string previous, JsonObject selection)
+        {
+            if (Text(selection, "model") is not { } target || previous == target) return null;
+            return new JsonObject { ["id"] = request["id"]?.DeepClone(), ["error"] = new JsonObject {
+                ["code"] = -32010, ["message"] = $"原对话使用的 {previous} 需要迁移。请新建对话并选择 {target}，原对话和历史保留。（migration_required）",
+                ["data"] = new JsonObject {
+                    ["schema"] = "aicli.model-migration.v1", ["reason"] = "migration_required", ["threadId"] = thread,
+                    ["previousModel"] = previous, ["targetModel"] = target, ["targetEffort"] = selection["effort"]?.DeepClone(), ["action"] = "start_new_run", ["originalThreadPreserved"] = true } } };
+        }
         if (resolveModel is not null)
         {
-            if (saved?.Model is { } previous)
-            {
-                var migration = await resolveModel(previous, null);
-                if (Text(migration, "model") is { } target && previous != target)
-                    return new JsonObject { ["id"] = request["id"]?.DeepClone(), ["error"] = new JsonObject {
-                        ["code"] = -32010, ["message"] = "migration_required", ["data"] = new JsonObject {
-                            ["schema"] = "aicli.model-migration.v1", ["reason"] = "migration_required", ["threadId"] = thread,
-                            ["previousModel"] = previous, ["targetModel"] = target, ["targetEffort"] = migration["effort"]?.DeepClone(), ["action"] = "start_new_run", ["originalThreadPreserved"] = true } } };
-            }
             // Omitting the model and effort lets Codex restore the thread. Even
             // echoing its model alone makes the engine use the global effort.
             var requestedModel = SelectedModel(parameters);
             var settings = parameters["collaborationMode"]?["settings"] as JsonObject;
             var config = parameters["config"] as JsonObject;
             var effort = Text(settings, "reasoning_effort") ?? Text(parameters, "effort") ?? Text(config, "model_reasoning_effort");
+            // A normal turn names its current model. Check migration and effort
+            // in one provider invocation, never reusing it across requests.
+            JsonObject? current = null;
+            if (saved?.Model is { } previous)
+            {
+                current = await resolveModel(previous, requestedModel is null || requestedModel == previous ? effort : null);
+                if (MigrationError(previous, current) is { } error) return error;
+            }
             if ((requestedModel ?? (effort is null ? null : saved?.Model)) is { } requested)
             {
-                var selection = await resolveModel(requested, effort);
+                var selection = requested == saved?.Model && current is not null ? current : await resolveModel(requested, effort);
                 var target = Text(selection, "model") ?? throw new InvalidOperationException("Model resolver returned no model.");
                 if (requestedModel is not null)
                 {
@@ -176,7 +184,13 @@ public sealed class ModelRouter
                 selected is not null || Text(parameters, "modelProvider") is not null ||
                 Text(config, "model_provider") is not null || Text(config, "model_reasoning_effort") is not null)
             {
-                if (cached) saved = await ReadThreadAsync(thread!, callUpstream, refresh: true);
+                if (cached)
+                {
+                    var checkedModel = saved.Model;
+                    saved = await ReadThreadAsync(thread!, callUpstream, refresh: true);
+                    if (resolveModel is not null && saved.Model is { } actual && actual != checkedModel &&
+                        MigrationError(actual, await resolveModel(actual, null)) is { } error) return error;
+                }
                 if (selected is null && saved.Model is not null) parameters["model"] = selected = saved.Model;
                 if (selected == saved.Model && saved.Effort is not null &&
                     Text(config, "model_reasoning_effort") is null && Text(parameters, "effort") is null &&
@@ -673,9 +687,13 @@ public sealed class ModelRouter
         var response = await call("thread/read", new JsonObject { ["threadId"] = id, ["includeTurns"] = false });
         if (response["error"] is JsonObject error)
             throw new RpcException(error["code"]?.GetValue<int>() ?? -32603, Text(error, "message") ?? "Could not read task connection.");
-        if (response["result"] is JsonObject result) RememberThread(result);
-        return threads.TryGetValue(id, out state) ? state :
-            throw new RpcException(-32603, "Could not identify the saved task's model provider.");
+        if (response["result"] is JsonObject result && Text(result["thread"], "id") == id &&
+            (Text(result, "modelProvider") ?? Text(result["thread"], "modelProvider")) is not null)
+        {
+            RememberThread(result);
+            return threads[id];
+        }
+        throw new RpcException(-32603, "未能确认原对话和模型服务。请重新打开原对话后再试。");
     }
 
     private async Task<string?> ResolveManagedProviderAsync(string id, Func<string, JsonObject, Task<JsonObject>> call)
