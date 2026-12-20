@@ -22,7 +22,7 @@ public sealed class ModelRouter
     private readonly string catalogPath;
     private readonly Func<string, string?, Task<JsonObject>>? resolveModel;
     public string? StartupCatalogPath => models.Count > 0 ? catalogPath : null;
-    private sealed record ThreadState(string Provider, string? Model);
+    private sealed record ThreadState(string Provider, string? Model, string? Effort);
     private sealed class DeepSeekTurnState
     {
         public object Gate { get; } = new();
@@ -127,6 +127,7 @@ public sealed class ModelRouter
         var parameters = request["params"] as JsonObject;
         if (parameters is null || method is not ("thread/start" or "thread/resume" or "thread/fork" or "thread/settings/update" or "turn/start")) return request;
         var thread = Text(parameters, "threadId");
+        var cached = thread is not null && threads.ContainsKey(thread);
         ThreadState? saved = thread is null || method == "thread/start" ? null : await ReadThreadAsync(thread, callUpstream);
         if (resolveModel is not null)
         {
@@ -139,17 +140,24 @@ public sealed class ModelRouter
                             ["schema"] = "aicli.model-migration.v1", ["reason"] = "migration_required", ["threadId"] = thread,
                             ["previousModel"] = previous, ["targetModel"] = target, ["targetEffort"] = migration["effort"]?.DeepClone(), ["action"] = "start_new_run", ["originalThreadPreserved"] = true } } };
             }
-            if ((SelectedModel(parameters) ?? saved?.Model) is { } requested)
+            // Omitting the model and effort lets Codex restore the thread. Even
+            // echoing its model alone makes the engine use the global effort.
+            var requestedModel = SelectedModel(parameters);
+            var settings = parameters["collaborationMode"]?["settings"] as JsonObject;
+            var config = parameters["config"] as JsonObject;
+            var effort = Text(settings, "reasoning_effort") ?? Text(parameters, "effort") ?? Text(config, "model_reasoning_effort");
+            if ((requestedModel ?? (effort is null ? null : saved?.Model)) is { } requested)
             {
-                var settings = parameters["collaborationMode"]?["settings"] as JsonObject;
-                var config = parameters["config"] as JsonObject;
-                var effort = Text(settings, "reasoning_effort") ?? Text(parameters, "effort") ?? Text(config, "model_reasoning_effort");
                 var selection = await resolveModel(requested, effort);
                 var target = Text(selection, "model") ?? throw new InvalidOperationException("Model resolver returned no model.");
-                parameters["model"] = target;
-                if (settings is not null) settings["model"] = target;
-                if (config?.ContainsKey("model") == true) config["model"] = target;
-                if (Text(selection, "effort") is { } level && selection["family"] is not null)
+                if (requestedModel is not null)
+                {
+                    parameters["model"] = target;
+                    if (settings is not null) settings["model"] = target;
+                    if (config?.ContainsKey("model") == true) config["model"] = target;
+                }
+                if ((effort is not null || method == "thread/start" || target != requested) &&
+                    Text(selection, "effort") is { } level && selection["family"] is not null)
                 {
                     if (settings is not null) settings["reasoning_effort"] = level;
                     if (method == "turn/start" || parameters.ContainsKey("effort")) parameters["effort"] = level;
@@ -157,8 +165,29 @@ public sealed class ModelRouter
                 }
             }
         }
-        if (models.Count == 0) return request;
         var selected = SelectedModel(parameters);
+        if (saved is not null && method is "thread/resume" or "thread/fork")
+        {
+            // Fork and explicit provider/model overrides bypass native restoration.
+            // Carry the missing half of the pair, without imposing it on a new model.
+            var config = parameters["config"] as JsonObject;
+            if (method == "thread/fork" || managedProviders.ContainsKey(saved.Provider) ||
+                saved.Provider.StartsWith("aicli_ollama_", StringComparison.Ordinal) ||
+                selected is not null || Text(parameters, "modelProvider") is not null ||
+                Text(config, "model_provider") is not null || Text(config, "model_reasoning_effort") is not null)
+            {
+                if (cached) saved = await ReadThreadAsync(thread!, callUpstream, refresh: true);
+                if (selected is null && saved.Model is not null) parameters["model"] = selected = saved.Model;
+                if (selected == saved.Model && saved.Effort is not null &&
+                    Text(config, "model_reasoning_effort") is null && Text(parameters, "effort") is null &&
+                    Text(parameters["collaborationMode"]?["settings"], "reasoning_effort") is null)
+                {
+                    if (config is null) parameters["config"] = config = new JsonObject();
+                    config["model_reasoning_effort"] = saved.Effort;
+                }
+            }
+        }
+        if (models.Count == 0) return request;
         if (method == "thread/start")
         {
             if (selected is not null && models.ContainsKey(selected))
@@ -638,9 +667,9 @@ public sealed class ModelRouter
     private static long Integer(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<long>(out var number) ? number : 0L;
 
-    private async Task<ThreadState> ReadThreadAsync(string id, Func<string, JsonObject, Task<JsonObject>> call)
+    private async Task<ThreadState> ReadThreadAsync(string id, Func<string, JsonObject, Task<JsonObject>> call, bool refresh = false)
     {
-        if (threads.TryGetValue(id, out var state)) return state;
+        if (!refresh && threads.TryGetValue(id, out var state)) return state;
         var response = await call("thread/read", new JsonObject { ["threadId"] = id, ["includeTurns"] = false });
         if (response["error"] is JsonObject error)
             throw new RpcException(error["code"]?.GetValue<int>() ?? -32603, Text(error, "message") ?? "Could not read task connection.");
@@ -675,7 +704,7 @@ public sealed class ModelRouter
         if (providerId is null) return;
         var model = Text(result, "model") ?? Text(thread, "model");
         if (model is null && threads.TryGetValue(id, out var previous)) model = previous.Model;
-        threads[id] = new ThreadState(providerId, model);
+        threads[id] = new ThreadState(providerId, model, Text(result, "reasoningEffort") ?? Text(thread, "reasoningEffort"));
     }
 
     private void ConfigureManaged(JsonObject parameters, string providerId, string providerGroup, string? model)

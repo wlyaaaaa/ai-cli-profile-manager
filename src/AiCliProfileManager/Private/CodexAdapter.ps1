@@ -615,14 +615,24 @@ function Build-AiCliCodexLaunchPlan {
     if ($provider -eq 'openai' -or $id -eq 'codex-official') {
         foreach ($v in $script:AiCliCodexProviderVars) { $removeEnv += $v }
         $removeEnv += @('OPENAI_BASE_URL')
-        $cliArgs.Add('-c') | Out-Null
-        $cliArgs.Add("model=`"$model`"") | Out-Null
-        $cliArgs.Add('-c') | Out-Null
-        $cliArgs.Add("model_reasoning_effort=`"$effort`"") | Out-Null
+        # Do not force new-chat defaults over the native thread. Explicit model flags pass through below.
+        $restore = -not $MachineRun -and $id -eq 'codex-official' -and $NativeArgs.Count -gt 0 -and (
+            $NativeArgs[0] -in 'resume','fork' -or
+            ($NativeArgs[0] -eq 'exec' -and $NativeArgs.Count -gt 1 -and $NativeArgs[1] -eq 'resume'))
+        if ($restore) {
+            $requestedEffort = $effort = $null
+            if (-not ($NativeArgs -cmatch '^(?:-m|--model(?:=|$))')) { $model = $null }
+            $notes += '续接原对话，由 Codex 读取原型号和思考档位。本次指定的型号优先。'
+        } else {
+            $cliArgs.Add('-c') | Out-Null
+            $cliArgs.Add("model=`"$model`"") | Out-Null
+            $cliArgs.Add('-c') | Out-Null
+            $cliArgs.Add("model_reasoning_effort=`"$effort`"") | Out-Null
+            $notes += "默认模型 $model；思考等级 $requestedEffort（有效档位 $effort）。"
+        }
         $cliArgs.Add('-c') | Out-Null
         $cliArgs.Add('model_provider="openai"') | Out-Null
         $notes += '使用官方 ChatGPT 登录与真实 CODEX_HOME，不生成派生配置。'
-        $notes += "默认模型 $model；思考等级 $requestedEffort（有效档位 $effort）。"
         $notes += '可用模型以账号内 /model 列表为准；可用 --model 显式指定。'
         $notes += "启动器: $($resolved.Kind) → $($resolved.FileName)"
         if ($MachineRun) {

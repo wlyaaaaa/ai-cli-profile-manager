@@ -67,6 +67,10 @@ function Resolve-AiCliClaudeEffort {
     for ($i = 0; $i -lt $NativeArgs.Count; $i++) {
         if ($NativeArgs[$i] -eq '--effort' -and $i + 1 -lt $NativeArgs.Count) { return $NativeArgs[$i + 1] }
     }
+    # Let Claude Code restore its effort unless an explicit --effort above won.
+    if ($Provider -eq 'anthropic' -and ($NativeArgs -cmatch '^(?:--continue|-c|--resume|-r|--fork-session)(?:=|$)')) {
+        return $null
+    }
     $prefs = Get-AiCliProperty $MergedProfile 'preferences'
     $e = Get-AiCliProperty $prefs 'effort'
     if (-not $e) { $e = Get-AiCliProperty $MergedProfile 'defaultEffort' }

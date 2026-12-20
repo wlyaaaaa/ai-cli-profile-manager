@@ -341,9 +341,21 @@ try
 
     Task<JsonObject> ResolveFixture(string model, string? effort) => Task.FromResult(new JsonObject {
         ["model"] = model switch { "orbit-classic" => "lantern", "local-retired" => "local-a", _ => model },
-        ["effort"] = effort, ["family"] = "arbitrary"
+        ["effort"] = effort ?? "high", ["family"] = "arbitrary"
     });
     var routing = new ModelRouter(plan, ResolveFixture);
+    Task<JsonObject> ReadSaved(string method, JsonObject args) =>
+        Task.FromResult(Parse("""{"result":{"thread":{"id":"saved","modelProvider":"openai","model":"lantern","reasoningEffort":"max"}}}"""));
+    var resume = Parse("""{"method":"thread/resume","params":{"threadId":"saved","model":null,"config":{"features.mcp_app_ui":true}}}""");
+    var unmodified = resume.DeepClone();
+    await routing.BeforeRequestAsync(resume, ReadSaved);
+    Check(JsonNode.DeepEquals(resume, unmodified), "Native resume must inherit both settings, even when routing supplies a default.");
+    var fork = Parse("""{"method":"thread/fork","params":{"threadId":"saved"}}""");
+    await routing.BeforeRequestAsync(fork, ReadSaved);
+    Check(fork["params"]?["model"]?.GetValue<string>() == "lantern" && fork["params"]?["config"]?["model_reasoning_effort"]?.GetValue<string>() == "max", "Fork inherits the saved model and effort.");
+    var explicitHigh = Parse("""{"method":"thread/resume","params":{"threadId":"saved","config":{"model_reasoning_effort":"high"}}}""");
+    await routing.BeforeRequestAsync(explicitHigh, ReadSaved);
+    Check(explicitHigh["params"]?["config"]?["model_reasoning_effort"]?.GetValue<string>() == "high", "Explicit effort wins.");
     foreach (var oldModel in new[] { "orbit-classic", "local-retired" })
     {
         var start = new JsonObject { ["id"] = 71, ["method"] = "thread/start", ["params"] = new JsonObject { ["model"] = oldModel } };
