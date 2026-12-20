@@ -345,7 +345,8 @@ internal sealed class DesktopPlan
     {
         var started = DateTime.UtcNow;
         var plan = Parse(await ExportPlanAsync(ScriptPath, false).ConfigureAwait(false)).Json;
-        if (plan["models"] is not JsonArray { Count: > 0 } || plan["upstreamModels"] is not JsonArray { Count: > 0 })
+        if (plan["upstreamModels"] is not JsonArray { Count: > 0 } ||
+            (plan["models"] is JsonArray { Count: 0 } && plan["ollamaProfilesEnabled"]?.GetValue<bool>() != false))
             throw new InvalidOperationException("Installed desktop discovery returned an incomplete model list.");
         SaveComplete(plan, started);
         return plan;
@@ -486,6 +487,7 @@ internal sealed class DesktopPlan
             if (LastCompletePath is not { } path || !File.Exists(path)) return null;
             var plan = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
             if (sameModels && plan["inputStamp"]?.GetValue<string>() != InputStamp(plan)) return null;
+            RemoveDisabledLocalModels(plan);
             var saved = plan["upstreamFileName"]!.GetValue<string>();
             var packaged = RegisteredPackageEngine.Find();
             // After a Desktop update the saved engine may be too old or gone. The engine Desktop
@@ -515,10 +517,38 @@ internal sealed class DesktopPlan
         catch { return null; }
     }
 
+    // Recovery may reuse a plan from before Ollama was disabled, even when the
+    // normal exporter cannot run. Keep its official and cloud models intact.
+    private static void RemoveDisabledLocalModels(JsonObject plan)
+    {
+        if (plan["inputs"] is not JsonArray inputs || plan["models"] is not JsonArray models ||
+            !models.Any(m => m?["kind"]?.GetValue<string>() == "local")) return;
+        var settings = inputs.Select(n => n?.GetValue<string>()).FirstOrDefault(path =>
+            string.Equals(Path.GetFileName(path), "settings.json", StringComparison.OrdinalIgnoreCase));
+        if (!File.Exists(settings)) return;
+        try
+        {
+            var options = new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
+            if (JsonNode.Parse(File.ReadAllText(settings), documentOptions: options) is not JsonObject current ||
+                current["ollamaProfilesEnabled"]?.GetValueKind() != JsonValueKind.False) return;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // An unreadable settings file may be why we're recovering from a saved plan.
+            Log("Warn", "could not read the Ollama setting; keeping the last complete configuration");
+            return;
+        }
+        for (var i = models.Count - 1; i >= 0; i--)
+            if (models[i]?["kind"]?.GetValue<string>() == "local") models.RemoveAt(i);
+        plan["legacyModels"] = new JsonArray();
+        plan["ollamaProfilesEnabled"] = false;
+    }
+
     // Official models often arrive together with a Desktop update. Ask the new engine for its
     // online list (offline, the saved list stays), then whether it can load the merged result.
     private static async Task<bool> AdaptToNewEngineAsync(DesktopPlan plan)
     {
+        if (plan.Json["models"] is JsonArray { Count: 0 }) return true;
         try
         {
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));

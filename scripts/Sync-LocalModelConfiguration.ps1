@@ -13,9 +13,15 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $utf8 = [Text.UTF8Encoding]::new($false)
+$routingModule = Import-Module (Join-Path $root 'src/AiCliProfileManager/AiCliProfileManager.psd1') -Force -PassThru
+if (-not (& $routingModule { Test-AiCliOllamaProfilesEnabled })) {
+    $result = [ordered]@{schema='aicli.local-model-configuration-sync.v1';status='disabled';models=@()
+        ollama_parameter_updates=@();changed_files=@();retired_models=@();desktop_restart_required=$false;live_acceptance='not_performed'}
+    if ($Json) { $result | ConvertTo-Json } else { [pscustomobject]$result }
+    return
+}
 $set = Get-Content (Join-Path $root 'data\local-model-set.json') -Raw | ConvertFrom-Json -AsHashtable
 $consumers = Get-Content -LiteralPath $ConsumerConfigPath -Raw | ConvertFrom-Json -AsHashtable
-$routingModule = Import-Module (Join-Path $root 'src/AiCliProfileManager/AiCliProfileManager.psd1') -Force -PassThru
 $profiles = [ordered]@{}
 $modelIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($id in $set.profiles) {

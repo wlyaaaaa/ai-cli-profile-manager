@@ -90,8 +90,12 @@ if ($ResolveModel) {
     & $module { param($Model,$Level) Resolve-AiCliModelSelection -Model $Model -Effort $Level } $ResolveModel $Effort | ConvertTo-Json -Depth 20 -Compress
     return
 }
-$setPath = & $module { Get-AiCliDataPath -Relative 'local-model-set.json' }
-if ($ProfileId.Count -eq 0 -and -not $UpstreamOnly) {
+$ollamaEnabled = -not $UpstreamOnly -and (& $module { Test-AiCliOllamaProfilesEnabled })
+if (-not $ollamaEnabled) {
+    # An explicit local profile must not override this installation's switch.
+    $ProfileId = @()
+} elseif ($ProfileId.Count -eq 0) {
+    $setPath = & $module { Get-AiCliDataPath -Relative 'local-model-set.json' }
     $set = Get-Content -LiteralPath $setPath -Raw -Encoding utf8 | ConvertFrom-Json -Depth 20
     $ProfileId = @($set.profiles | ForEach-Object { [string]$_ })
     if ($ProfileId.Count -eq 0) { throw 'Desktop local model set is empty.' }
@@ -238,10 +242,10 @@ $plan = & $module {
             defaultEffort = [string]$info.default_reasoning_level
         })
     }
-    if ($entries.Count -eq 0 -and -not $OnlyUpstream) { throw 'No desktop local models were selected.' }
+    if ($entries.Count -eq 0 -and $Ids.Count) { throw 'No desktop local models were selected.' }
     $codexHome = Get-AiCliCodexHome
     $legacyModels = @()
-    if (-not $OnlyUpstream) {
+    if ($Ids.Count) {
         foreach ($saved in @(Get-ChildItem -LiteralPath $codexHome -Filter 'aicli-codex-ollama-*.config.toml' -File -ErrorAction SilentlyContinue)) {
             if ($saved.Length -gt 65536) { continue }
             $text = Get-Content -LiteralPath $saved.FullName -Raw -Encoding utf8
@@ -266,6 +270,7 @@ $plan = & $module {
     }
     [ordered]@{
         schemaVersion = 1
+        ollamaProfilesEnabled = [bool]$Ids.Count
         codexHome = $codexHome
         upstreamFileName = [string]$upstream.FileName
         upstreamPrefixArgs = @($upstream.PrefixArgs)

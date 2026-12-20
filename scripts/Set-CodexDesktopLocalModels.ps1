@@ -356,7 +356,7 @@ if ($Mode -eq 'Build') {
     }
     # Validate the installed discovery route before changing the desktop entry.
     $plan = Invoke-Utf8JsonPowerShellFile -Path $installedExporter -Bridge $installedExe
-    if (@($plan.models).Count -eq 0) { throw 'Installed local model discovery did not return the configured models.' }
+    if (@($plan.models).Count -eq 0 -and $plan.ollamaProfilesEnabled -ne $false) { throw 'Installed local model discovery did not return the configured models.' }
     Register-LocalProviders $plan
     $previous = if ($null -ne $state -and $current -eq $state.executable) { $state.previousUserValue } else { $current }
     $previousManagedExecutable = if (
