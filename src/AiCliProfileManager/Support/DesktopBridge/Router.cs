@@ -88,7 +88,15 @@ public sealed class ModelRouter
             if (models.ContainsKey(id)) throw new InvalidOperationException("Upstream and local model IDs conflict.");
             combined.Add(item!.DeepClone());
         }
-        foreach (var item in models.Values) combined.Add(item["catalogModel"]!.DeepClone());
+        // The native engine picks the default by priority. Desktop tests its active
+        // provider with that model, so provider-local rankings must stay separate.
+        var priority = combined.Select(item => Integer(item?["priority"])).DefaultIfEmpty(-1).Max();
+        foreach (var item in models.Values.OrderBy(item => Integer(item["catalogModel"]?["priority"])))
+        {
+            var entry = item["catalogModel"]!.DeepClone();
+            entry["priority"] = ++priority;
+            combined.Add(entry);
+        }
         var catalog = new JsonObject { ["models"] = combined };
         var bytes = Encoding.UTF8.GetBytes(catalog.ToJsonString());
         var digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()[..12];
