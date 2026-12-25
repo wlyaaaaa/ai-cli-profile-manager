@@ -42,6 +42,7 @@ Describe 'Dedicated Ollama model set synchronization' {
         $opPath=Join-Path $fixture 'opencode.json'
         Write-FixtureJson $opPath @{provider=@{local=@{options=@{};models=@{old=@{}}};cloud=@{models=@{future=@{name='Future cloud'}}}};model='cloud/future'}
         $consumerPath=Join-Path $fixture 'consumers.json'
+        $dataRoot=Join-Path $fixture 'aicli-data'
         Write-FixtureJson $consumerPath @{openCodeConfig=$opPath;openCodeProvider='local';ollamaOrigin='http://localhost:11434'}
         $global:LocalModelSyncTestTags=@(@{name='example-8b:256k';digest=$global:LocalModelSyncTestDigest},@{name='unregistered-extra:latest';digest=('b'*64)})
         $global:LocalModelSyncTestDeleted=@()
@@ -59,13 +60,13 @@ Describe 'Dedicated Ollama model set synchronization' {
     }
     It 'previews extras without deleting or changing consumers' {
         $before=Get-Content $opPath -Raw
-        $result=& (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -Json|ConvertFrom-Json
+        $result=& (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -DataRoot $dataRoot -Json|ConvertFrom-Json
         $result.retired_models | Should -Be @('unregistered-extra:latest')
         $global:LocalModelSyncTestDeleted.Count | Should -Be 0
         (Get-Content $opPath -Raw) | Should -BeExactly $before
     }
     It 'removes unregistered extras, preserves cloud models and is idempotent' {
-        $result=& (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -Apply -Json|ConvertFrom-Json
+        $result=& (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -DataRoot $dataRoot -Apply -Json|ConvertFrom-Json
         $global:LocalModelSyncTestDeleted | Should -Be @('unregistered-extra:latest')
         $op=Get-Content $opPath -Raw|ConvertFrom-Json -AsHashtable
         $op.model | Should -Be 'cloud/future'
@@ -73,21 +74,21 @@ Describe 'Dedicated Ollama model set synchronization' {
         @($op.provider.local.models.Keys) | Should -Be @('local')
         $op.provider.local.models.local.modalities.input.GetType().IsArray | Should -BeTrue
         @($op.provider.local.models.local.modalities.input) | Should -Be @('text')
-        $preview=& (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -Json|ConvertFrom-Json
+        $preview=& (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -DataRoot $dataRoot -Json|ConvertFrom-Json
         $preview.changed_files.Count | Should -Be 0
         $preview.retired_models.Count | Should -Be 0
     }
     It 'rejects a missing or changed retained artifact before any consumer write or deletion' {
         $global:LocalModelSyncTestTags[0].digest='c'*64
         $before=Get-Content $opPath -Raw
-        { & (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -Apply -Json } | Should -Throw '*Prepare the declared Ollama artifact*'
+        { & (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -DataRoot $dataRoot -Apply -Json } | Should -Throw '*Prepare the declared Ollama artifact*'
         $global:LocalModelSyncTestDeleted.Count | Should -Be 0
         (Get-Content $opPath -Raw) | Should -BeExactly $before
     }
     It 'previews runtime batch updates without touching the source or Ollama' {
         $source=Join-Path $fixture 'data/providers/fixture-local.json'
         $before=Get-Content $source -Raw
-        $result=& (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -OllamaNumBatch 512 -Json|ConvertFrom-Json
+        $result=& (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -DataRoot $dataRoot -OllamaNumBatch 512 -Json|ConvertFrom-Json
         $result.ollama_parameter_updates.Count | Should -Be 1
         $result.ollama_parameter_updates[0].before | Should -Be 128
         $result.ollama_parameter_updates[0].after | Should -Be 512
@@ -112,7 +113,7 @@ if($Mode -eq 'Enable' -and -not (Test-Path $binary)){throw 'Run this script with
                 Start-Sleep -Milliseconds 100
             }
         }
-        $result=& (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -Apply -Json|ConvertFrom-Json
+        $result=& (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -DataRoot $dataRoot -Apply -Json|ConvertFrom-Json
         $result.status | Should -Be 'applied'
         Test-Path (Join-Path $fixture 'dist/desktop-bridge/AiCli.CodexDesktopBridge.exe') | Should -BeTrue
     }
@@ -166,13 +167,13 @@ if($Mode -eq 'Enable' -and -not (Test-Path $binary)){throw 'Run this script with
             }
         }
         It 'updates the runtime and source together, retains context, and removes its temporary copy' {
-            & (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -OllamaNumBatch 512 -Apply -Json | Out-Null
+            & (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -DataRoot $dataRoot -OllamaNumBatch 512 -Apply -Json | Out-Null
             $p=Get-Content (Join-Path $fixture 'data/providers/fixture-local.json') -Raw|ConvertFrom-Json
             $p.compatibility.ollamaArtifact.parameters.num_batch | Should -Be 512
             $p.compatibility.ollamaArtifact.parameters.num_ctx | Should -Be 262144
             $p.compatibility.ollamaArtifact.manifestDigest | Should -Be ('sha256:'+$global:LocalModelSyncTestTags[0].digest)
             @($global:LocalModelSyncTestTags.name) | Should -Be @('example-8b:256k')
-            $next=& (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -OllamaNumBatch 512 -Json|ConvertFrom-Json
+            $next=& (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -DataRoot $dataRoot -OllamaNumBatch 512 -Json|ConvertFrom-Json
             $next.ollama_parameter_updates.Count | Should -Be 0
         }
         It 'restores the original tag and leaves consumers untouched if model identity changes' {
@@ -180,7 +181,7 @@ if($Mode -eq 'Enable' -and -not (Test-Path $binary)){throw 'Run this script with
             $sourceBefore=Get-Content $source -Raw
             $consumerBefore=Get-Content $opPath -Raw
             $global:LocalModelSyncTestRejectUpdate=$true
-            { & (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -OllamaNumBatch 512 -Apply -Json } | Should -Throw '*changed model content*'
+            { & (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -DataRoot $dataRoot -OllamaNumBatch 512 -Apply -Json } | Should -Throw '*changed model content*'
             (Get-Content $source -Raw) | Should -BeExactly $sourceBefore
             (Get-Content $opPath -Raw) | Should -BeExactly $consumerBefore
             @($global:LocalModelSyncTestTags|Where-Object name -CEQ 'example-8b:256k')[0].digest | Should -Be $global:LocalModelSyncTestDigest
@@ -188,13 +189,13 @@ if($Mode -eq 'Enable' -and -not (Test-Path $binary)){throw 'Run this script with
         }
         It 'rejects an unexpected context change in the actual parameter layer' {
             $global:LocalModelSyncTestAlterParameters=$true
-            { & (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -OllamaNumBatch 512 -Apply -Json } | Should -Throw '*parameter layer differs*'
+            { & (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -DataRoot $dataRoot -OllamaNumBatch 512 -Apply -Json } | Should -Throw '*parameter layer differs*'
             @($global:LocalModelSyncTestTags|Where-Object name -CEQ 'example-8b:256k')[0].digest | Should -Be $global:LocalModelSyncTestDigest
         }
         It 'keeps the native recovery copy when rollback digest verification fails' {
             $global:LocalModelSyncTestRejectUpdate=$true
             $global:LocalModelSyncTestRejectRollback=$true
-            { & (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -OllamaNumBatch 512 -Apply -Json } | Should -Throw '*recovery copy retained*'
+            { & (Join-Path $fixture 'scripts/Sync-LocalModelConfiguration.ps1') -ConsumerConfigPath $consumerPath -DataRoot $dataRoot -OllamaNumBatch 512 -Apply -Json } | Should -Throw '*recovery copy retained*'
             @($global:LocalModelSyncTestTags|Where-Object name -Like 'aicli-sync-*').Count | Should -Be 1
         }
     }

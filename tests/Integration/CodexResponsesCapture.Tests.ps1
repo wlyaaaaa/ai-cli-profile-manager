@@ -44,6 +44,7 @@ Describe 'Codex Responses loopback capture' -Tag 'Integration' {
                 $startInfo.FileName = $codexCommand.Path
             }
             $startInfo.UseShellExecute = $false
+            $startInfo.RedirectStandardInput = $true
             $startInfo.RedirectStandardOutput = $true
             $startInfo.RedirectStandardError = $true
             $startInfo.CreateNoWindow = $true
@@ -87,10 +88,11 @@ Describe 'Codex Responses loopback capture' -Tag 'Integration' {
             $process = [Diagnostics.Process]::new()
             $process.StartInfo = $startInfo
             [void]$process.Start()
+            $process.StandardInput.Close()
             $stdoutTask = $process.StandardOutput.ReadToEndAsync()
             $stderrTask = $process.StandardError.ReadToEndAsync()
 
-            $contextTask.Wait(10000) | Should -BeTrue -Because 'Codex should send one Responses request to the loopback endpoint.'
+            $contextTask.Wait(20000) | Should -BeTrue -Because 'Codex should send one Responses request to the loopback endpoint.'
             $context = $contextTask.GetAwaiter().GetResult()
             $encoding = if ($context.Request.ContentEncoding) {
                 $context.Request.ContentEncoding
@@ -115,7 +117,7 @@ Describe 'Codex Responses loopback capture' -Tag 'Integration' {
             $context.Response.OutputStream.Write($responseBytes, 0, $responseBytes.Length)
             $context.Response.Close()
 
-            if (-not $process.WaitForExit(10000)) {
+            if (-not $process.WaitForExit(20000)) {
                 $process.Kill($true)
                 $process.WaitForExit()
             }

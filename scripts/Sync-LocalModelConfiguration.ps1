@@ -5,6 +5,7 @@ param(
     [ValidateSet(0,128,512)][int]$OllamaNumBatch = 0,
     [string[]]$OllamaProfileId = @(),
     [ValidatePattern('^[1-9][0-9]*(s|m|h)$')][string]$OllamaKeepAlive,
+    [string]$DataRoot,
     [switch]$Apply,
     [switch]$Json
 )
@@ -14,6 +15,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $utf8 = [Text.UTF8Encoding]::new($false)
 $routingModule = Import-Module (Join-Path $root 'src/AiCliProfileManager/AiCliProfileManager.psd1') -Force -PassThru
+if ($DataRoot) { & $routingModule { param($Path) Set-AiCliDataRootOverride -Path $Path } $DataRoot }
+try {
 if (-not (& $routingModule { Test-AiCliOllamaProfilesEnabled })) {
     $result = [ordered]@{schema='aicli.local-model-configuration-sync.v1';status='disabled';models=@()
         ollama_parameter_updates=@();changed_files=@();retired_models=@();desktop_restart_required=$false;live_acceptance='not_performed'}
@@ -214,3 +217,6 @@ if ($Apply) {
 $result=[ordered]@{schema='aicli.local-model-configuration-sync.v1';status=$(if($Apply){'applied'}else{'preview'});models=@($modelIds);ollama_parameter_updates=$batchUpdates;changed_files=@($writes | ForEach-Object { $_.path });retired_models=$retired;desktop_restart_required=[bool]$desktop.restartRequired;live_acceptance='not_performed'}
 if ($OllamaKeepAlive) { $result.ollama_keep_alive=@{before=$keepAliveBefore;requested=$OllamaKeepAlive;changed=$keepAliveChanged;restart_required=($Apply -and $keepAliveChanged)} }
 if($Json){$result|ConvertTo-Json -Depth 10}else{[pscustomobject]$result}
+} finally {
+    if ($DataRoot) { & $routingModule { Set-AiCliDataRootOverride -Path $null } }
+}

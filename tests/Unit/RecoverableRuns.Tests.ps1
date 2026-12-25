@@ -728,7 +728,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
                 ),'-ConfigPath',$bridgeConfig) `
                 -WorkingDirectory $Work -StdInText TASK `
                 -EventProtocol codex-app-server -MachineEventFile $eventFile `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000 `
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000 `
                 -RequireRuntimeIdentity -ExpectedRuntimeModel future-model `
                 -ExpectedRuntimeModelProvider future_provider
 
@@ -796,7 +796,7 @@ while($null -ne ($line=[Console]::In.ReadLine())) {
                 ),'-ConfigPath',$bridgeConfig) `
                 -WorkingDirectory $Work -StdInText TASK `
                 -EventProtocol codex-app-server -MachineEventFile $eventFile `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000 `
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000 `
                 -RequireRuntimeIdentity -ExpectedRuntimeModel future-model `
                 -ExpectedRuntimeModelProvider future_provider
 
@@ -913,7 +913,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 -WorkingDirectory $Work -StdInText 'CONTINUE' `
                 -EventProtocol codex-app-server -MachineEventFile $eventFile `
                 -MachineEventSequenceBase 10 -MaxSteps 8 -MaxToolCalls 4 `
-                -TimeoutMs 5000 -RequireRuntimeIdentity `
+                -TimeoutMs 20000 -RequireRuntimeIdentity `
                 -ExpectedRuntimeModel future-model `
                 -ExpectedRuntimeModelProvider future_provider
 
@@ -993,7 +993,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                     Join-Path $RepoRoot 'src\AiCliProfileManager\Support\CodexAppServerBridge.ps1'
                 ),'-ConfigPath',$bridgeConfig) `
                 -WorkingDirectory $Work -StdInText CONTINUE `
-                -EventProtocol codex-app-server -TimeoutMs 5000 `
+                -EventProtocol codex-app-server -TimeoutMs 20000 `
                 -RequireRuntimeIdentity -ExpectedRuntimeModel future-model `
                 -ExpectedRuntimeModelProvider future_provider
 

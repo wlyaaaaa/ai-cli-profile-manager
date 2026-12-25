@@ -1247,40 +1247,46 @@ Describe 'LocalGpuBroker machine-run timeout ordering' {
 Describe 'LocalGpuBroker interactive wait visibility' {
     It 'passes the local broker origin from an interactive Profile to the child wait' {
         InModuleScope AiCliProfileManager -Parameters @{ Work = $TestDrive } {
-            Mock Get-AiCliResolvedProfile {
-                [ordered]@{
-                    id = 'codex-ollama-main'; provider = 'ollama'
-                    endpoint = 'http://127.0.0.1:32100/v1'
-                    compatibility = [ordered]@{ localGpuBrokerSession = [ordered]@{
-                        contractVersion = 1; requiredForMachineRun = $true
-                        managementOrigin = 'http://127.0.0.1:32100'
-                    }}
+            $previousDataRoot = $script:AiCliDataRootOverride
+            Set-AiCliDataRootOverride -Path (Join-Path $Work 'aicli-data')
+            try {
+                Mock Get-AiCliResolvedProfile {
+                    [ordered]@{
+                        id = 'codex-ollama-main'; provider = 'ollama'
+                        endpoint = 'http://127.0.0.1:32100/v1'
+                        compatibility = [ordered]@{ localGpuBrokerSession = [ordered]@{
+                            contractVersion = 1; requiredForMachineRun = $true
+                            managementOrigin = 'http://127.0.0.1:32100'
+                        }}
+                    }
                 }
-            }
-            Mock Test-AiCliSelectedLocalProviderReadiness {
-                [pscustomobject]@{ Applicable = $true; Ready = $true }
-            }
-            Mock Build-AiCliLaunchPlan {
-                [ordered]@{
-                    engine = 'codex'; fileName = 'C:\fake\codex.exe'
-                    argumentList = @(); workingDirectory = $Work
-                    environmentDelta = @{}; removeEnvironment = @()
-                    model = 'qwen3.8-27b:256k'; notes = @()
+                Mock Test-AiCliSelectedLocalProviderReadiness {
+                    [pscustomobject]@{ Applicable = $true; Ready = $true }
                 }
-            }
-            Mock New-AiCliProcessStartInfo {
-                [Diagnostics.ProcessStartInfo]::new('C:\fake\codex.exe')
-            }
-            Mock Set-AiCliLastProfile {}
-            Mock Start-AiCliChildProcess { 0 }
+                Mock Build-AiCliLaunchPlan {
+                    [ordered]@{
+                        engine = 'codex'; fileName = 'C:\fake\codex.exe'
+                        argumentList = @(); workingDirectory = $Work
+                        environmentDelta = @{}; removeEnvironment = @()
+                        model = 'qwen3.8-27b:256k'; notes = @()
+                    }
+                }
+                Mock New-AiCliProcessStartInfo {
+                    [Diagnostics.ProcessStartInfo]::new('C:\fake\codex.exe')
+                }
+                Mock Set-AiCliLastProfile {}
+                Mock Start-AiCliChildProcess { 0 }
 
-            Start-AiCliProfile -ProfileId 'codex-ollama-main' -ProjectPath $Work |
-                Should -Be 0
-            Should -Invoke Start-AiCliChildProcess -Times 1 -Exactly `
-                -ParameterFilter {
-                    $Wait -and $GpuBrokerManagementOrigin -ceq `
-                        'http://127.0.0.1:32100'
-                }
+                Start-AiCliProfile -ProfileId 'codex-ollama-main' -ProjectPath $Work |
+                    Should -Be 0
+                Should -Invoke Start-AiCliChildProcess -Times 1 -Exactly `
+                    -ParameterFilter {
+                        $Wait -and $GpuBrokerManagementOrigin -ceq `
+                            'http://127.0.0.1:32100'
+                    }
+            } finally {
+                Set-AiCliDataRootOverride -Path $previousDataRoot
+            }
         }
     }
 
