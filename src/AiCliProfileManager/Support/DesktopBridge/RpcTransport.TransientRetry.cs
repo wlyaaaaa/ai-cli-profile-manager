@@ -45,13 +45,14 @@ internal sealed partial class RpcTransport
             TryGetString(thread["id"], out var id)) unsubscribedRetryThreads.TryRemove(id, out _);
     }
 
-    private void ObserveRetryNotification(JsonObject notification)
+    private void ObserveTurnNotification(JsonObject notification)
     {
         if (notification.ContainsKey("id") || !TryGetString(notification["method"], out var method) ||
             method is not ("turn/completed" or "turn/started") ||
             notification["params"] is not JsonObject args || !TryGetString(args["threadId"], out var threadId) ||
             args["turn"] is not JsonObject turn || !TryGetString(turn["id"], out var turnId) ||
             !CanonicalGuid(threadId) || !CanonicalGuid(turnId)) return;
+        ObserveReportTurn(threadId, turnId, method == "turn/started");
         if (transientRetries.TryGetValue(threadId, out var previous))
         {
             if (method == "turn/started") { previous.NewTurn.TrySetResult(turnId); return; }

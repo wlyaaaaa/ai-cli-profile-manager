@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -352,7 +353,7 @@ internal sealed partial class RpcTransport
                 continue;
             if (message is not null)
             {
-                ObserveRetryNotification(message);
+                ObserveTurnNotification(message);
                 ObserveNativeChildCompletion(message);
             }
 
@@ -416,6 +417,58 @@ internal sealed partial class RpcTransport
         }
     }
 
+    private readonly Dictionary<string, (string Turn, CancellationTokenSource Stop)> reportTurns = new();
+    private readonly bool reportDelivery = OperatingSystem.IsWindows() &&
+        Directory.Exists(Environment.GetEnvironmentVariable("REPORT_ANSWERS_INDEX_DIR") ?? @"E:\Data\PCConfig\ReportAnswers");
+
+    // Only the transport owning this turn can steer it. The local sender can
+    // request a check, never supply a prompt. The hook reads and receipts the answers.
+    private void ObserveReportTurn(string thread, string? turn, bool started)
+    {
+        if (!reportDelivery) return;
+        if (reportTurns.TryGetValue(thread, out var previous))
+        {
+            if (started && previous.Turn == turn) return;
+            if (!started && turn is not null && previous.Turn != turn) return;
+            reportTurns.Remove(thread);
+            previous.Stop.Cancel();
+            previous.Stop.Dispose();
+        }
+        if (!started || turn is null) return;
+        var stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
+        reportTurns[thread] = (turn, stop);
+        TrackBackgroundWork(ReceiveReportWakeAsync(thread, turn, stop.Token));
+    }
+
+    private async Task ReceiveReportWakeAsync(string thread, string turn, CancellationToken token)
+    {
+        const string notice = "<task-notification><summary>汇报页有待收答复</summary>机器转交，仅处理钩子交来的新答复，以本人最新指令为准。</task-notification>";
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                using var signal = new NamedPipeServerStream("AiCli.ReportWake." + thread, PipeDirection.Out,
+                    NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                await signal.WaitForConnectionAsync(token).ConfigureAwait(false);
+                var response = await CallBoundedUpstreamAsync("turn/steer", new JsonObject
+                {
+                    ["threadId"] = thread, ["expectedTurnId"] = turn,
+                    ["input"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = notice })
+                }, shutdown.Token).ConfigureAwait(false);
+                var accepted = TryGetString(response["result"]?["turnId"], out var id) && id == turn;
+                var status = accepted ? (byte)'1' : response["error"] is not null ? (byte)'0' : (byte)'?';
+                try { await signal.WriteAsync(new[] { status }, shutdown.Token).ConfigureAwait(false); }
+                catch (IOException) { } // The preview closed while the request was in flight.
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException)
+        {
+            await Program.WriteErrorAsync($"Report wake unavailable ({error.GetType().Name}).").ConfigureAwait(false);
+        }
+    }
+
     private static void ExplainSessionFailure(string method, JsonObject response)
     {
         if (method is not ("thread/resume" or "turn/start" or "thread/fork") ||
@@ -431,7 +484,10 @@ internal sealed partial class RpcTransport
         if (!TryGetString(message["method"], out var method) || message["params"] is not JsonObject parameters)
             return;
         if (method == "thread/closed" && TryGetString(parameters["threadId"], out var closed))
+        {
+            ObserveReportTurn(closed, null, false);
             desktopResumedThreads.TryRemove(closed, out _);
+        }
         if (method != "item/completed" || parameters["item"] is not JsonObject item ||
             !TryGetString(item["type"], out var type) || type != "subAgentActivity" ||
             !TryGetString(item["kind"], out var kind) || kind != "completed" ||
