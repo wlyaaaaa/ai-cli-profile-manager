@@ -2,34 +2,40 @@
 
 ## 不启动模型的参数预检
 
+用 `aicli profile list` 查看当前配置。把下文的 `$profileId` 设为已启用的配置 ID，`$workspace` 设为已有的工作目录。需要后台运行或在原会话续作时，选用 Codex 配置。
+
 ```powershell
-aicli run <profile-id> --project <existing-workspace> --stdin --json --watchdog-only --timeout-seconds 900 --dry-run
+aicli run start $profileId --project $workspace --stdin --json --watchdog-only --timeout-seconds 900 --dry-run
 ```
 
 `--dry-run` 不等待或读取 stdin，不创建运行目录、恢复任务或事件文件，也不调用模型。返回 `aicli.machine-run-preflight.v1`，明确实际模型、Profile、模块版本/位置、策略与预算。它验证的是配置和接口，`authenticationChecked=false`、`liveAcceptance=not_checked`，不是凭据可用性或能力实测证明。
 
 当前 Codex machine 接口使用 `danger-full-access`，拒绝其他策略。非 Codex runner 默认以 `danger-full-access` 在宿主上普通执行，网络正常；显式选择 `read-only` / `workspace-write` 时才使用禁网的外层 Codex 沙箱。非 Codex runner 不支持 Codex 恢复专用 `--event-file`。工具调用者应传结构化参数，不再拼接 `exec --disable plugins` 或原生 `--image`。原生图片当前不属于该机器入口支持能力。
 
-`aicli run` 是供上层 AI/程序调用原生智能体的底层入口，不是新的 Agent，也不负责选择模型或自动 fallback。
+## 启动和续作 Codex 任务
+
+由上层 AI 或程序选择配置并将任务正文放入 `$task`。`aicli run` 调用原生智能体，不自动改用其他配置。下面的启动和能力验证命令会实际调用模型。`$eventFile` 指向工作目录外的全新 `.jsonl` 文件，使用绝对路径，父目录须已存在。无需记录事件时，去掉 `--event-file` 整行。
+
+将 `$runId` 设为启动回执中的 `run.recoveryRunId`。接手时先查 `status`，看 `recovery.status` 和 `recovery.resumeSupported`。任务中断或暂停且支持恢复时，用 `resume` 继续。取消任务时才用 `abort`。
 
 ```powershell
-$task | aicli run start codex-ollama-main `
-  --project C:\staging\job-001 `
+$task | aicli run start $profileId `
+  --project $workspace `
   --stdin --json --background `
-  --event-file C:\staging\observer\job-001.jsonl `
+  --event-file $eventFile `
   --timeout-seconds 900 `
   --max-steps 30 `
   --max-tool-calls 120
 
-aicli run status <run-id> --json
-aicli run resume <run-id> --json --background
-aicli run abort <run-id> --json
+aicli run status $runId --json
+aicli run resume $runId --json --background
+aicli run abort $runId --json
 
 # 显式验证 exact Profile 的真实 Agent 能力（不是 CACB 重跑）
-aicli test codex-ollama-qwen3-8-27b --live --level agent --yes --json
+aicli test $profileId --live --level agent --yes --json
 ```
 
-本机 Profile：
+下表列举配置示例。若当前机器停用了 Ollama，相关配置不会列出，指定其 ID 运行也会被拒绝。
 
 | Profile | 智能体 | 端点/模型 |
 | --- | --- | --- |
