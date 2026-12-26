@@ -1,1 +1,1 @@
-{"v":1,"at":"2026-12-25T20:48:47.6036914+00:00","scope":"自有文档和代码规模不计第三方、历史夹具、JSON 数据、PDF 或生成物；Git 文件总数统计全部已跟踪文件","metrics":{"doc_files":25,"tracked_files":210,"code_files":133},"size":{"code_chars":1634726,"at":"2026-12-25T20:48:47.6036914+00:00","docs_chars":103684,"code_lines":43504}}
+{"v":1,"at":"2026-12-26T20:39:33.3493645+00:00","scope":"自有文档和代码规模不计第三方、历史夹具、JSON 数据、PDF 或生成物；Git 文件总数统计全部已跟踪文件","metrics":{"doc_files":25,"code_files":133,"tracked_files":210},"size":{"docs_chars":104103,"at":"2026-12-26T20:39:33.3493645+00:00","code_chars":1637077,"code_lines":43561}}
