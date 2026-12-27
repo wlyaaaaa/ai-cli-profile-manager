@@ -62,7 +62,8 @@ function Write-AiCliJsonFile {
     param(
         [Parameter(Mandatory)][string]$Path,
         [Parameter(Mandatory)]$Value,
-        [switch]$SkipLock
+        [switch]$SkipLock,
+        [string]$BackupTag
     )
     $dir = Split-Path -Parent $Path
     if (-not (Test-Path -LiteralPath $dir)) {
@@ -83,7 +84,9 @@ function Write-AiCliJsonFile {
         if (Test-Path -LiteralPath $Path) {
             $bakDir = (Get-AiCliAppPaths).BackupsDir
             if (-not (Test-Path -LiteralPath $bakDir)) { New-Item -ItemType Directory -Force -Path $bakDir | Out-Null }
-            $bakName = ("{0}.{1}.bak" -f [IO.Path]::GetFileName($Path), (Get-Date -Format 'yyyyMMddHHmmss'))
+            $baseName = [IO.Path]::GetFileName($Path)
+            if ($BackupTag) { $baseName += ".$BackupTag" }
+            $bakName = ("{0}.{1}.bak" -f $baseName, (Get-Date -Format 'yyyyMMddHHmmss'))
             Copy-Item -LiteralPath $Path -Destination (Join-Path $bakDir $bakName) -Force
         }
         Move-Item -LiteralPath $tmp -Destination $Path -Force

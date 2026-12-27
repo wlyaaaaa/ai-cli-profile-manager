@@ -214,7 +214,7 @@ function Write-AiCliRecoverableRunState {
     $null = Assert-AiCliRecoveryPathChain -Path $root
     $State.updatedUtc = (Get-Date).ToUniversalTime().ToString('o')
     $State.stateHash = Get-AiCliRecoverableStateHash -State $State
-    Write-AiCliJsonFile -Path (Join-Path $root 'state.json') -Value $State
+    Write-AiCliJsonFile -Path (Join-Path $root 'state.json') -Value $State -BackupTag $runId
 }
 
 function Get-AiCliRecoverableRunState {
@@ -1629,7 +1629,14 @@ function Invoke-AiCliRecoverableRun {
     $guardPath = Join-Path (
         Get-AiCliRecoverableRunRoot -RunId $RunId
     ) 'controller.guard'
-    $guard = Enter-AiCliFileLock -TargetPath $guardPath -TimeoutMs 250
+    try {
+        $guard = Enter-AiCliFileLock -TargetPath $guardPath -TimeoutMs 250
+    } catch {
+        # Keep duplicate starts fast, but let an in-progress status repair finish.
+        $current = Get-AiCliRecoverableRunState -RunId $RunId
+        if (Test-AiCliRecoverableControllerAlive -State $current) { throw }
+        $guard = Enter-AiCliFileLock -TargetPath $guardPath
+    }
     try {
         return (Invoke-AiCliRecoverableRunCore -RunId $RunId `
             -InitialTaskText $InitialTaskText)
@@ -1680,9 +1687,7 @@ function Start-AiCliRecoverableControllerProcess {
     $taskPipeName = ''
     $process = $null
     try {
-        $state = Sync-AiCliRecoverableRunState -State (
-            Get-AiCliRecoverableRunState -RunId $RunId
-        )
+        $state = Get-AiCliRunControlState -RunId $RunId
         if ($state.status -eq 'running' -and
             (Test-AiCliRecoverableControllerAlive -State $state)) {
             return [pscustomobject]@{
@@ -1772,19 +1777,50 @@ function Start-AiCliRecoverableControllerProcess {
     }
 }
 
+function Get-AiCliRunControlState {
+    param([Parameter(Mandatory)][string]$RunId, [switch]$CheckEvidence, [switch]$AbortPending)
+    # Reconciliation writes a receipt, a state file and a journal entry. Read
+    # them under the controller's per-run lock, never from a pre-lock snapshot.
+    $path = Join-Path (Get-AiCliRecoverableRunRoot -RunId $RunId) 'controller.guard'
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            $guard = Enter-AiCliFileLock -TargetPath $path -TimeoutMs 50
+            break
+        } catch {
+            $current = Get-AiCliRecoverableRunState -RunId $RunId
+            if (Test-AiCliRecoverableControllerAlive -State $current) { return $current }
+            if ($wait.ElapsedMilliseconds -ge 10000) { throw }
+        }
+    }
+    try {
+        $state = Sync-AiCliRecoverableRunState -State (
+            Get-AiCliRecoverableRunState -RunId $RunId
+        )
+        if ($CheckEvidence -and $state.status -ne 'reconciliation_pending') {
+            try {
+                Assert-AiCliRecoverableEvidenceChain -State $state | Out-Null
+            } catch {
+                $state = Set-AiCliRecoverableEvidenceFailure -State $state
+            }
+        }
+        if ($AbortPending -and $state.status -eq 'pending') {
+            $state.status = 'abort_requested'
+            $state.controller.abortRequested = $true
+            $state.resume.supported = $false
+            $state.resume.reason = 'abort_requested_before_start'
+            Write-AiCliRecoverableRunState -State $state
+        }
+        return $state
+    } finally {
+        Exit-AiCliFileLock -Lock $guard
+    }
+}
+
 function Get-AiCliRecoverableRunStatus {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$RunId)
-    $state = Sync-AiCliRecoverableRunState -State (
-        Get-AiCliRecoverableRunState -RunId $RunId
-    )
-    if ($state.status -ne 'reconciliation_pending') {
-        try {
-            Assert-AiCliRecoverableEvidenceChain -State $state | Out-Null
-        } catch {
-            $state = Set-AiCliRecoverableEvidenceFailure -State $state
-        }
-    }
+    $state = Get-AiCliRunControlState -RunId $RunId -CheckEvidence
     return (Get-AiCliRecoverableRunResult -State $state)
 }
 
@@ -1815,17 +1851,8 @@ function Stop-AiCliRecoverableRun {
         Add-AiCliRecoverableJournalRecord -RunId $RunId `
             -Kind 'abort.requested' | Out-Null
     }
+    $state = Get-AiCliRunControlState -RunId $RunId -AbortPending
     $controllerAlive = Test-AiCliRecoverableControllerAlive -State $state
-    if (-not $controllerAlive -and $state.status -ne 'pending') {
-        $state = Sync-AiCliRecoverableRunState -State $state
-    }
-    if ($state.status -eq 'pending') {
-        $state.status = 'abort_requested'
-        $state.controller.abortRequested = $true
-        $state.resume.supported = $false
-        $state.resume.reason = 'abort_requested_before_start'
-        Write-AiCliRecoverableRunState -State $state
-    }
     $result = Get-AiCliRecoverableRunResult -State $state
     if ($controllerAlive -and $result.status -eq 'running') {
         $result.status = 'abort_requested'

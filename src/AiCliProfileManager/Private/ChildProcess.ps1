@@ -1035,7 +1035,8 @@ function Invoke-AiCliChildCapture {
     $threadHeaderLength = 0
     $seenSteps = @{}
     $seenTools = @{}
-    $stdoutTask = $null
+    $inputTask = $null
+    $readTask = $null
     $stderrTask = $null
     $upstreamFailed = $false
     $terminalUpstreamFailed = $false
@@ -1242,6 +1243,9 @@ function Invoke-AiCliChildCapture {
                 $privateTaskWriter = $null
                 $privateTaskPipe.Dispose()
                 $privateTaskPipe = $null
+            } elseif (-not $isCodexEventProtocol -and -not [string]::IsNullOrEmpty($StdInText)) {
+                if (-not $StdInText.EndsWith("`n")) { $StdInText += [Environment]::NewLine }
+                $inputTask = $proc.StandardInput.WriteAsync($StdInText)
             } elseif (-not [string]::IsNullOrEmpty($StdInText)) {
                 $proc.StandardInput.Write($StdInText)
                 if (-not $StdInText.EndsWith("`n")) {
@@ -1983,20 +1987,42 @@ function Invoke-AiCliChildCapture {
             }
             $stdout = $safeStdOut.ToString()
         } else {
-            $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+            # Drain while writing stdin. A descendant may hold the pipe open
+            # after the last bytes arrived, so retain each completed read.
+            $buffer = [char[]]::new(8192)
+            $readTask = $proc.StandardOutput.ReadAsync($buffer, 0, $buffer.Length)
+            while ($readTask -or $inputTask) {
+                [Threading.Tasks.Task[]]$pending = @($readTask, $inputTask).Where({ $null -ne $_ })
+                $remainingMs = $TimeoutMs - [int]$stopwatch.ElapsedMilliseconds
+                if ($remainingMs -le 0 -or [Threading.Tasks.Task]::WaitAny($pending, $remainingMs) -lt 0) {
+                    throw [TimeoutException]::new("子进程超时 (${TimeoutMs}ms): $FileName")
+                }
+                if ($inputTask -and $inputTask.IsCompleted) {
+                    try { [void]$inputTask.GetAwaiter().GetResult() } catch [IO.IOException] {}
+                    $inputTask = $null
+                    try { $proc.StandardInput.Close() } catch [IO.IOException] {}
+                }
+                if ($readTask -and $readTask.IsCompleted) {
+                    $count = $readTask.GetAwaiter().GetResult()
+                    $readTask = $null
+                    if ($count) {
+                        [void]$safeStdOut.Append($buffer, 0, $count)
+                        $readTask = $proc.StandardOutput.ReadAsync($buffer, 0, $buffer.Length)
+                    }
+                }
+            }
+            $stdout = $safeStdOut.ToString()
             $remainingMs = $TimeoutMs - [int]$stopwatch.ElapsedMilliseconds
             if ($remainingMs -le 0 -or -not $proc.WaitForExit($remainingMs)) {
                 $termination = Stop-AiCliProcessTree -Process $proc -Reason timeout
                 throw [System.TimeoutException]::new("子进程超时 (${TimeoutMs}ms): $FileName")
             }
         }
-        [System.Threading.Tasks.Task[]]$outputTasks = @($stdoutTask, $stderrTask).Where({ $null -ne $_ })
         $remainingMs = [Math]::Max(0, $TimeoutMs - [int]$stopwatch.ElapsedMilliseconds)
-        if ($outputTasks.Count -gt 0 -and -not [System.Threading.Tasks.Task]::WaitAll($outputTasks, $remainingMs)) {
+        if (-not $stderrTask.Wait($remainingMs)) {
             $termination = Stop-AiCliProcessTree -Process $proc -Reason timeout
             throw [System.TimeoutException]::new("子进程超时 (${TimeoutMs}ms): $FileName")
         }
-        if ($stdoutTask) { $stdout = $stdoutTask.GetAwaiter().GetResult() }
         $recoverableUpstreamErrorResolved = (
             $recoverableUpstreamErrorSeen -and
             $proc.ExitCode -eq 0 -and
@@ -2182,15 +2208,8 @@ function Invoke-AiCliChildCapture {
             }
         }
 
-        $stdout = if ($isCodexEventProtocol) {
-            $safeStdOut.ToString()
-        } elseif ($stdoutTask) {
-            try {
-                if ($stdoutTask.IsCompleted -or ($termination.Confirmed -and $stdoutTask.Wait(5000))) { [string]$stdoutTask.GetAwaiter().GetResult() } else { '' }
-            } catch { '' }
-        } else {
-            ''
-        }
+        $stdout = $safeStdOut.ToString()
+        if (-not $isCodexEventProtocol -and $readTask) { $outputTruncated = $true }
         $stderr = if ($stderrTask) {
             try {
                 if ($stderrTask.IsCompleted -or ($termination.Confirmed -and $stderrTask.Wait(5000))) { [string]$stderrTask.GetAwaiter().GetResult() } else { '' }
