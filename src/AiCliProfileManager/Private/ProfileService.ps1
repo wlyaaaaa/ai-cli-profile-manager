@@ -32,6 +32,19 @@ function Save-AiCliSettings {
     Write-AiCliJsonFile -Path $paths.SettingsFile -Value $Settings
 }
 
+function Update-AiCliSettings {
+    param([Parameter(Mandatory)][scriptblock]$Change)
+    $path = (Get-AiCliAppPaths).SettingsFile
+    $lock = Enter-AiCliFileLock -TargetPath $path
+    try {
+        $settings = Get-AiCliSettings
+        if ($false -eq (& $Change $settings)) { return }
+        Write-AiCliJsonFile -Path $path -Value $settings -SkipLock
+    } finally {
+        Exit-AiCliFileLock -Lock $lock
+    }
+}
+
 function Get-AiCliUserProfilePath {
     param([string]$Id)
     $safeId = Assert-AiCliSafeIdentifier -Id $Id -Kind 'Profile ID'
@@ -92,10 +105,11 @@ function Remove-AiCliUserProfile {
     }
     # Removing a Profile never deletes Password Center entries or legacy migration files.
     Remove-Item -LiteralPath $path -Force
-    $settings = Get-AiCliSettings
-    if ($settings.defaultProfileId -eq $Id) { $settings.defaultProfileId = $null }
-    if ($settings.lastProfileId -eq $Id) { $settings.lastProfileId = $null }
-    Save-AiCliSettings -Settings $settings
+    Update-AiCliSettings {
+        param($settings)
+        if ($settings.defaultProfileId -eq $Id) { $settings.defaultProfileId = $null }
+        if ($settings.lastProfileId -eq $Id) { $settings.lastProfileId = $null }
+    }
 }
 
 function Assert-AiCliExactCodexUserProfileCompatible {
@@ -439,16 +453,12 @@ function Get-AiCliProfileList {
 function Set-AiCliDefaultProfile {
     param([string]$Id)
     $null = Get-AiCliEnabledProfile -Id $Id
-    $s = Get-AiCliSettings
-    $s.defaultProfileId = $Id
-    Save-AiCliSettings -Settings $s
+    Update-AiCliSettings { param($s) $s.defaultProfileId = $Id }
 }
 
 function Set-AiCliLastProfile {
     param([string]$Id)
-    $s = Get-AiCliSettings
-    $s.lastProfileId = $Id
-    Save-AiCliSettings -Settings $s
+    Update-AiCliSettings { param($s) $s.lastProfileId = $Id }
 }
 
 function Resolve-AiCliReusableSecretRef {

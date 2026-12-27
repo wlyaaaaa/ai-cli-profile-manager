@@ -210,14 +210,20 @@ function Test-AiCliVerificationRecordCurrent {
 
 function Set-AiCliVerificationRecord {
     param([Parameter(Mandatory)][string]$ProfileId, [Parameter(Mandatory)]$Record)
-    $settings = Get-AiCliSettings
-    if (-not $settings.verification) { $settings.verification = [ordered]@{} }
-    if ($settings.verification -is [System.Collections.IDictionary]) {
-        $settings.verification[$ProfileId] = $Record
-    } else {
-        $settings.verification | Add-Member -NotePropertyName $ProfileId -NotePropertyValue $Record -Force
+    Update-AiCliSettings {
+        param($settings)
+        if (-not (Get-AiCliProperty $settings 'verification')) { $settings.verification = [ordered]@{} }
+        # Version probing can delay a record after its timestamp was captured.
+        $previous = Get-AiCliProperty $settings.verification $ProfileId
+        $previousAt = (Get-AiCliProperty $previous 'timestampUtc') -as [datetimeoffset]
+        $recordAt = (Get-AiCliProperty $Record 'timestampUtc') -as [datetimeoffset]
+        if ($recordAt -and $previousAt -gt $recordAt) { return $false }
+        if ($settings.verification -is [System.Collections.IDictionary]) {
+            $settings.verification[$ProfileId] = $Record
+        } else {
+            $settings.verification | Add-Member -NotePropertyName $ProfileId -NotePropertyValue $Record -Force
+        }
     }
-    Save-AiCliSettings -Settings $settings
 }
 
 function Invoke-AiCliLiveTest {
