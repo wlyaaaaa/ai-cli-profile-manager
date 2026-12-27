@@ -13,6 +13,8 @@ function Update-AiCliLiveStatus {
     param([string]$SourceRoot, [string]$InstalledRoot, [string]$OutputRoot, [switch]$ExportOnly)
     $paths = Get-AiCliAppPaths
     $configPath = Join-Path $paths.LocalRoot 'live-source.json'
+    if ($SourceRoot) { $SourceRoot = Resolve-AiCliFilePath $SourceRoot }
+    if ($OutputRoot) { $OutputRoot = Resolve-AiCliFilePath $OutputRoot }
     if ($ExportOnly) {
         if (-not $SourceRoot -or -not $OutputRoot) { throw 'ExportOnly requires SourceRoot and OutputRoot.' }
     } else {
@@ -20,6 +22,10 @@ function Update-AiCliLiveStatus {
         if ($SourceRoot) { Write-AiCliLiveJson -Path $configPath -Value @{ source = $SourceRoot; output = $(if ($OutputRoot) { $OutputRoot } else { $paths.LocalRoot }) } }
         $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
         $SourceRoot = $config.source; $OutputRoot = $config.output
+        if (-not [IO.Path]::IsPathFullyQualified($SourceRoot) -or -not [IO.Path]::IsPathFullyQualified($OutputRoot)) {
+            Write-Verbose '旧实况登记缺少原工作目录，请从原目录重新运行 Export-LiveSnapshot.ps1 登记。'
+            return
+        }
     }
     $now = [DateTimeOffset]::UtcNow
     $at = $now.ToString('o')

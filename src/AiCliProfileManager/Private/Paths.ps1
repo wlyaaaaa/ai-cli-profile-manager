@@ -217,13 +217,22 @@ function Get-AiCliCodexHome {
     return $default
 }
 
+function Resolve-AiCliFilePath {
+    param([string]$Path)
+    if ([IO.Path]::IsPathFullyQualified($Path)) { return $Path }
+    # PowerShell's current directory can differ from the process directory.
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    if (-not [IO.Path]::IsPathFullyQualified($full)) { throw "请指定文件系统路径: $Path" }
+    return $full
+}
+
 function Resolve-AiCliProjectPath {
     [CmdletBinding()]
     param([string]$Project)
     if ([string]::IsNullOrWhiteSpace($Project)) {
         return (Get-Location).Path
     }
-    $full = [System.IO.Path]::GetFullPath($Project)
+    $full = [System.IO.Path]::GetFullPath((Resolve-AiCliFilePath $Project))
     if (-not (Test-Path -LiteralPath $full -PathType Container)) {
         throw [System.IO.DirectoryNotFoundException]::new("项目目录不存在: $full")
     }

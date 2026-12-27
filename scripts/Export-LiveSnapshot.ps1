@@ -7,6 +7,7 @@ $root = Split-Path -Parent $PSScriptRoot
 Get-Module AiCliProfileManager -All | Remove-Module -Force
 Import-Module (Join-Path $root 'src/AiCliProfileManager/AiCliProfileManager.psd1') -Force
 $module = Get-Module AiCliProfileManager
+if ($PrivateContract) { $PrivateContract = & $module { param($path) Resolve-AiCliFilePath $path } $PrivateContract }
 if (-not $StaticOnly) {
     & $module { param($source,$output) Update-AiCliLiveStatus -SourceRoot $source -OutputRoot $output } $SourceRoot $OutputRoot
 }
