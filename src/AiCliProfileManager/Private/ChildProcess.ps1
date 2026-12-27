@@ -392,7 +392,7 @@ function Resolve-AiCliMachineEventFile {
             throw 'Machine event file 必须是新的或空的普通文件。'
         }
     } else {
-        [IO.File]::WriteAllBytes($full, [byte[]]::new(0))
+        [IO.File]::Open($full, [IO.FileMode]::CreateNew).Dispose()
     }
     return $full
 }
@@ -400,7 +400,8 @@ function Resolve-AiCliMachineEventFile {
 function Resolve-AiCliMachineEventMirrorFile {
     param(
         [string]$Path,
-        [int]$ExpectedSequence = 0
+        [int]$ExpectedSequence = 0,
+        [ref]$ValidatedLength
     )
     if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
     if (-not [IO.Path]::IsPathRooted($Path) -or
@@ -418,6 +419,7 @@ function Resolve-AiCliMachineEventMirrorFile {
             ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw 'Machine event mirror must be an ordinary file.'
         }
+        if ($ValidatedLength) { $ValidatedLength.Value = $item.Length }
         $lastLine = [IO.File]::ReadLines($full, [Text.Encoding]::UTF8) |
             Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
             Select-Object -Last 1
@@ -434,7 +436,8 @@ function Resolve-AiCliMachineEventMirrorFile {
     } elseif ($ExpectedSequence -ne 0) {
         throw 'Machine event mirror is missing prior recoverable segments.'
     } else {
-        [IO.File]::WriteAllBytes($full, [byte[]]::new(0))
+        [IO.File]::Open($full, [IO.FileMode]::CreateNew).Dispose()
+        if ($ValidatedLength) { $ValidatedLength.Value = 0 }
     }
     return $full
 }
@@ -834,12 +837,13 @@ function Invoke-AiCliChildCapture {
     if ($MachineEventSequenceBase -lt 0) {
         throw 'Machine event sequence base cannot be negative.'
     }
+    $validatedMirrorLength = 0L
     $resolvedMachineEventMirrorFile = if (
         -not [string]::IsNullOrWhiteSpace($MachineEventMirrorFile) -and
         $isCodexEventProtocol
     ) {
         Resolve-AiCliMachineEventMirrorFile -Path $MachineEventMirrorFile `
-            -ExpectedSequence $MachineEventSequenceBase
+            -ExpectedSequence $MachineEventSequenceBase -ValidatedLength ([ref]$validatedMirrorLength)
     } elseif (-not [string]::IsNullOrWhiteSpace($MachineEventMirrorFile)) {
         throw 'Machine event mirror is supported only by Codex event protocols.'
     } else { $null }
@@ -1028,6 +1032,7 @@ function Invoke-AiCliChildCapture {
     $protocolErrorCode = ''
     $outputTruncated = $false
     $safeStdOut = [Text.StringBuilder]::new()
+    $threadHeaderLength = 0
     $seenSteps = @{}
     $seenTools = @{}
     $stdoutTask = $null
@@ -1163,8 +1168,10 @@ function Invoke-AiCliChildCapture {
                 [IO.FileAccess]::Write,
                 [IO.FileShare]::Read
             )
-            $machineEventPrimaryStream.SetLength(0)
-            $machineEventPrimaryStream.Position = 0
+            # A competing writer can finish between path validation and this open.
+            if ($machineEventPrimaryStream.Length -ne 0) {
+                throw 'Machine event file is no longer empty.'
+            }
             if ($resolvedMachineEventMirrorFile) {
                 $machineEventMirrorStream = [IO.FileStream]::new(
                     $resolvedMachineEventMirrorFile,
@@ -1172,6 +1179,9 @@ function Invoke-AiCliChildCapture {
                     [IO.FileAccess]::Write,
                     [IO.FileShare]::Read
                 )
+                if ($machineEventMirrorStream.Length -ne $validatedMirrorLength) {
+                    throw 'Machine event mirror cursor changed before launch.'
+                }
             }
             $machineEventStream = [pscustomobject]@{
                 Primary = $machineEventPrimaryStream
@@ -1549,6 +1559,9 @@ function Invoke-AiCliChildCapture {
                     $recoverableUpstreamErrorSeen = $true
                     $lastRecoverableErrorEvent = $eventsSeen
                 }
+                $hasPublicMessage = $eventType -eq 'item.completed' -and
+                    $itemType -eq 'agent_message' -and
+                    -not [string]::IsNullOrWhiteSpace([string](Get-AiCliProperty $item 'text'))
                 if ($eventType -eq 'turn.completed') {
                     $lastCompletedTurnEvent = $eventsSeen
                     $completedUsage = ConvertTo-AiCliSafeUsage (
@@ -1580,7 +1593,7 @@ function Invoke-AiCliChildCapture {
                             $safeContextUsage[$name] = $contextUpdate[$name]
                         }
                     }
-                } elseif ($eventType -eq 'item.completed' -and $itemType -eq 'agent_message') {
+                } elseif ($hasPublicMessage) {
                     $lastFinalMessageEvent = $eventsSeen
                 }
 
@@ -1605,7 +1618,7 @@ function Invoke-AiCliChildCapture {
                         Get-AiCliProperty $event 'turn_id'
                     )
                 }
-                elseif ($eventType -eq 'item.completed' -and $itemType -eq 'agent_message') {
+                elseif ($hasPublicMessage) {
                     $safeEvent = [ordered]@{
                         type = 'item.completed'
                         item = [ordered]@{
@@ -1619,10 +1632,25 @@ function Invoke-AiCliChildCapture {
                 if ($safeEvent -and -not $terminalUpstreamFailed) {
                     $safeLine = $safeEvent | ConvertTo-Json -Depth 10 -Compress
                     $separatorLength = if ($safeStdOut.Length -gt 0) { 1 } else { 0 }
+                    # Callers read the last complete message as the answer. Drop
+                    # older progress first, never leave it in place of a lost final.
+                    if ($hasPublicMessage -and $MaxCaptureChars -gt 0 -and
+                        $safeStdOut.Length + $separatorLength + $safeLine.Length -gt $MaxCaptureChars) {
+                        $outputTruncated = $true
+                        $safeStdOut.Length = $threadHeaderLength
+                        if ($safeLine.Length -le $MaxCaptureChars -and
+                            $threadHeaderLength + 1 + $safeLine.Length -gt $MaxCaptureChars) {
+                            $safeStdOut.Length = $threadHeaderLength = 0
+                        }
+                        $separatorLength = if ($safeStdOut.Length -gt 0) { 1 } else { 0 }
+                    }
                     if ($MaxCaptureChars -le 0 -or
                         ($safeStdOut.Length + $separatorLength + $safeLine.Length) -le $MaxCaptureChars) {
                         if ($safeStdOut.Length -gt 0) { [void]$safeStdOut.Append("`n") }
                         [void]$safeStdOut.Append($safeLine)
+                        if ($eventType -eq 'thread.started' -and $separatorLength -eq 0) {
+                            $threadHeaderLength = $safeStdOut.Length
+                        }
                     } else {
                         $outputTruncated = $true
                     }
@@ -1879,13 +1907,8 @@ function Invoke-AiCliChildCapture {
                                 }
                             }
                         }
-                    } elseif (
-                        $eventType -eq 'item.completed' -and
-                        $itemType -eq 'agent_message'
-                    ) {
-                        $publicText = Protect-AiCliExactSecretValues `
-                            -Text ([string](Get-AiCliProperty $item 'text')) `
-                            -SecretValues $SecretValues
+                    } elseif ($hasPublicMessage) {
+                        $publicText = $safeEvent.item.text
                         if ($publicText.Length -gt 8000) {
                             $publicText = $publicText.Substring(0, 8000)
                         }
@@ -2268,7 +2291,7 @@ function Invoke-AiCliChildCapture {
         throw
     } finally {
         $stopwatch.Stop()
-        if ($null -ne $machineEventStream) {
+        if ($machineEventPrimaryStream -or $machineEventMirrorStream) {
             try {
                 if ($machineEventMirrorStream) {
                     $machineEventMirrorStream.Dispose()
