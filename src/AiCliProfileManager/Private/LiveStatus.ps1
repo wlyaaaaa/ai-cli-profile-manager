@@ -28,9 +28,10 @@ function Update-AiCliLiveStatus {
     $verification = if ($known) { $settings['verification'] } else { @{} }
     $rows = @($verification.GetEnumerator() | ForEach-Object {
         $r = $_.Value
-        [ordered]@{ profile = $_.Key; label = $_.Key; at = $r.timestampUtc; level = $r.level; result = $r.result
+        $result = $r['result']
+        [ordered]@{ profile = $_.Key; label = $_.Key; at = $r.timestampUtc; level = $r.level; result = $result
             version = $r.productVersion; text_pass = ($r['textPass'] -is [bool] -and $r['textPass']); agent_pass = ($r['agentPass'] -is [bool] -and $r['agentPass'])
-            state_text = $(switch ($r.result) { pass { '通过' } fail { '未通过' } limited { '有限制' } default { '未记录状态' } }) }
+            state_text = $(switch ($result) { pass { '通过' } fail { '未通过' } limited { '有限制' } default { '未记录状态' } }) }
     } | Sort-Object { [DateTimeOffset]::Parse($_.at) } -Descending)
     $publicRows = @($rows | ForEach-Object {
         $row = [ordered]@{}
@@ -74,7 +75,7 @@ function Update-AiCliLiveStatus {
         profiles = $profiles; results = $summary
         current_agent = $(if ($version -and $current.Count -eq 0) { 0 } else { $null })
         latest_test = $(if ($rows.Count) { "$(& $displayTime $rows[0].at)；$(switch ($rows[0].level) { agent {'实战'} text {'回话'} tool {'工具'} all {'回话和工具'} default {'未记录层级'} })；$($rows[0].state_text)" } else { $null })
-        latest_agent = $(if ($agents.Count) { "$latestAgentTime；$(if ($latestAgentSameVersion) { '同版本，身份有效性未复核' } else { '旧版' })" } else { $null })
+        latest_agent = $(if ($agents.Count) { "$latestAgentTime；$(if ($latestAgentSameVersion) { '同版本，身份有效性未复核' } else { '旧版' })；$($agents[0].state_text)" } else { $null })
         tested7 = @($rows | Where-Object { $t = [DateTimeOffset]::Parse($_.at); $t -le $now -and $t -ge $now.AddDays(-7) }).Count
         tested30 = @($rows | Where-Object { $t = [DateTimeOffset]::Parse($_.at); $t -le $now -and $t -ge $now.AddDays(-30) }).Count
         last_text_pass = $(if ($text.Count) { & $displayTime $text[0].at 'MM-dd HH:mm:ss' } else { $null })
@@ -83,7 +84,8 @@ function Update-AiCliLiveStatus {
     }
     if ($agents.Count) {
         $metrics.latest_agent_short_text = $latestAgentTime
-        $metrics.latest_agent_explanation_text = if ($latestAgentSameVersion) { '同版本，身份有效性未复核' } else { '当时还是旧版本' }
+        $explanation = if ($latestAgentSameVersion) { '同版本，身份有效性未复核' } else { '当时还是旧版本' }
+        $metrics.latest_agent_explanation_text = "$explanation，$($agents[0].state_text)"
     }
     if (-not $known) { foreach ($k in @('results','current_agent','tested7','tested30')) { $metrics[$k] = $null } }
     if ($known) {
