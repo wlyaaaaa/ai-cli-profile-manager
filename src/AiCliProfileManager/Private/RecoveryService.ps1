@@ -1717,7 +1717,7 @@ function Start-AiCliRecoverableControllerProcess {
             ))
             $taskPipe = [IO.Pipes.NamedPipeServerStreamAcl]::Create(
                 $taskPipeName,
-                [IO.Pipes.PipeDirection]::Out,
+                [IO.Pipes.PipeDirection]::InOut,
                 1,
                 [IO.Pipes.PipeTransmissionMode]::Byte,
                 [IO.Pipes.PipeOptions]::Asynchronous,
@@ -1746,16 +1746,43 @@ function Start-AiCliRecoverableControllerProcess {
             throw 'Recoverable background controller did not start.'
         }
         if ($taskPipe) {
-            $connected = $taskPipe.WaitForConnectionAsync()
-            if (-not $connected.Wait(10000)) {
-                try { $process.Kill($true) } catch {}
-                throw 'Recoverable background controller task transport timed out.'
+            # One deadline through the final permission to run. A successful
+            # pipe write alone may only mean the kernel buffered the text.
+            $deadline = [Threading.CancellationTokenSource]::new(10000)
+            try {
+                $token = $deadline.Token
+                [void]$taskPipe.WaitForConnectionAsync($token).GetAwaiter().GetResult()
+                $bytes = [Text.UTF8Encoding]::new($false, $true).GetBytes($InitialTaskText)
+                $length = [BitConverter]::GetBytes($bytes.Length)
+                [void]$taskPipe.WriteAsync($length, 0, 4, $token).GetAwaiter().GetResult()
+                [void]$taskPipe.WriteAsync($bytes, 0, $bytes.Length, $token).GetAwaiter().GetResult()
+                $ready = [byte[]]::new(1)
+                if ($taskPipe.ReadAsync($ready, 0, 1, $token).GetAwaiter().GetResult() -ne 1 -or
+                    $ready[0] -ne 1) {
+                    throw 'Controller did not acknowledge the task.'
+                }
+                [void]$taskPipe.WriteAsync($ready, 0, 1, $token).GetAwaiter().GetResult()
+            } catch {
+                $reason = if ($deadline.IsCancellationRequested) {
+                    'controller_task_transport_timeout'
+                } else { 'controller_task_transport_failed' }
+                try {
+                    if (-not $process.HasExited) { $process.Kill() }
+                    $stopped = $process.WaitForExit(1000)
+                } catch { $stopped = $process.HasExited }
+                $state = Get-AiCliRunControlState -RunId $RunId -TaskTransportFailure $reason
+                return [pscustomobject]@{
+                    runId = $RunId
+                    status = $state.status
+                    resumeReason = $state.resume.reason
+                    resumeSupported = $false
+                    cleanupConfirmed = $stopped
+                }
+            } finally {
+                $deadline.Dispose()
+                $taskPipe.Dispose()
+                $taskPipe = $null
             }
-            $bytes = [Text.UTF8Encoding]::new($false).GetBytes($InitialTaskText)
-            $taskPipe.Write($bytes, 0, $bytes.Length)
-            $taskPipe.Flush()
-            $taskPipe.Dispose()
-            $taskPipe = $null
         }
         Add-AiCliRecoverableJournalRecord -RunId $RunId `
             -Kind 'controller.spawned' -Data @{
@@ -1778,7 +1805,8 @@ function Start-AiCliRecoverableControllerProcess {
 }
 
 function Get-AiCliRunControlState {
-    param([Parameter(Mandatory)][string]$RunId, [switch]$CheckEvidence, [switch]$AbortPending)
+    param([Parameter(Mandatory)][string]$RunId, [switch]$CheckEvidence,
+        [switch]$AbortPending, [string]$TaskTransportFailure)
     # Reconciliation writes a receipt, a state file and a journal entry. Read
     # them under the controller's per-run lock, never from a pre-lock snapshot.
     $path = Join-Path (Get-AiCliRecoverableRunRoot -RunId $RunId) 'controller.guard'
@@ -1803,6 +1831,14 @@ function Get-AiCliRunControlState {
             } catch {
                 $state = Set-AiCliRecoverableEvidenceFailure -State $state
             }
+        }
+        if ($TaskTransportFailure -and $state.status -eq 'pending') {
+            $state.status = 'failed_closed'
+            $state.resume.supported = $false
+            $state.resume.reason = $TaskTransportFailure
+            Write-AiCliRecoverableRunState -State $state
+            Add-AiCliRecoverableJournalRecord -RunId $RunId -Kind 'run.failed_closed' `
+                -Data @{ reason = $TaskTransportFailure } | Out-Null
         }
         if ($AbortPending -and $state.status -eq 'pending') {
             $state.status = 'abort_requested'

@@ -612,19 +612,38 @@ function Invoke-AiCliRunCommand {
             -ConsumerEventFile $requestedEventFile
         if ($controlFile) { Publish-AiCliRunControlReceipt -Path $controlFile -RunId $created.runId }
         if (Test-AiCliHasFlag $split.Before '--background') {
-            $spawned = Start-AiCliRecoverableControllerProcess `
-                -RunId $created.runId -InitialTaskText $taskText
-            Write-AiCliJson (New-AiCliResult -Command $resultCommand `
-                -OverallStatus '通过' -Extra @{
-                    run = [ordered]@{
-                        exitCode = 0
-                        timedOut = $false
-                        background = $true
-                        recoveryRunId = $created.runId
+            $run = [ordered]@{
+                exitCode = Get-AiCliExitCode Unavailable
+                timedOut = $false
+                background = $true
+                recoveryRunId = $created.runId
+            }
+            $extra = @{ run = $run; recovery = @{ runId = $created.runId } }
+            try {
+                $extra.recovery = Start-AiCliRecoverableControllerProcess `
+                    -RunId $created.runId -InitialTaskText $taskText
+                if ($extra.recovery.status -eq 'running') {
+                    $run.exitCode = Get-AiCliExitCode Success
+                } else {
+                    $run.timedOut = $extra.recovery.resumeReason -eq 'controller_task_transport_timeout'
+                    $extra.error = @{
+                        category = $extra.recovery.resumeReason
+                        summary = $(if ($run.timedOut) { '后台任务交接超时（10 秒）。' }
+                            else { '后台控制器未完成任务交接。' })
                     }
-                    recovery = $spawned
-                })
-            return (Get-AiCliExitCode Success)
+                    if (-not $extra.recovery.cleanupConfirmed) {
+                        $extra.error.summary += '未能确认控制器已经退出。'
+                    }
+                }
+            } catch {
+                $extra.error = @{
+                    category = 'controller_start_failed'
+                    summary = Protect-AiCliSecretText $_.Exception.Message
+                }
+            }
+            $status = if ($run.exitCode -eq 0) { '通过' } else { '不可用' }
+            Write-AiCliJson (New-AiCliResult -Command $resultCommand -OverallStatus $status -Extra $extra)
+            return $run.exitCode
         }
         $recovery = Invoke-AiCliRecoverableRun -RunId $created.runId `
             -InitialTaskText $taskText

@@ -16,19 +16,23 @@ if (-not [string]::IsNullOrWhiteSpace($TaskPipeName)) {
     $pipe = [IO.Pipes.NamedPipeClientStream]::new(
         '.',
         $TaskPipeName,
-        [IO.Pipes.PipeDirection]::In,
+        [IO.Pipes.PipeDirection]::InOut,
         [IO.Pipes.PipeOptions]::Asynchronous
     )
     try {
         $pipe.Connect(10000)
-        $reader = [IO.StreamReader]::new(
-            $pipe,
-            [Text.UTF8Encoding]::new($false, $true),
-            $true,
-            4096,
-            $true
-        )
-        try { $taskText = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        $reader = [IO.BinaryReader]::new($pipe)
+        try {
+            $length = $reader.ReadInt32()
+            if ($length -le 0) { throw 'Invalid controller task length.' }
+            $bytes = $reader.ReadBytes($length)
+            if ($bytes.Length -ne $length) { throw 'Incomplete controller task.' }
+            $taskText = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+            $bytes = $null
+            # The sender must still accept the handoff after the full read.
+            $pipe.WriteByte(1)
+            if ($reader.ReadByte() -ne 1) { throw 'Controller task was not confirmed.' }
+        } finally { $reader.Dispose() }
     } finally {
         $pipe.Dispose()
     }
