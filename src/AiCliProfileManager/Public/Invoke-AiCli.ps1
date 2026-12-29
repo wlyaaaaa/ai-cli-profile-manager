@@ -52,8 +52,13 @@ function aicli {
         [string[]]$Tokens
     )
     $code = Invoke-AiCli -Tokens $Tokens
-    # When used as function, set LASTEXITCODE if possible
     try { $global:LASTEXITCODE = $code } catch {}
-    # Interactive command surface should not print a trailing numeric status.
-    # Scripts that need the numeric result can call Invoke-AiCli directly.
+    if ($code -ne 0) {
+        # LASTEXITCODE alone leaves $? true for a PowerShell function. Mark
+        # the pipeline failed for && / || without duplicating CLI output.
+        if (-not $PSBoundParameters.ContainsKey('ErrorAction')) { $ErrorActionPreference = 'Ignore' }
+        $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new(
+            [System.InvalidOperationException]::new("aicli exited with code $code."),
+            'AiCliNonZeroExit', [System.Management.Automation.ErrorCategory]::OperationStopped, $code))
+    }
 }
