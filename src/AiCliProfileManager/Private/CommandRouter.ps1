@@ -228,6 +228,15 @@ function Invoke-AiCliRouter {
     }
 }
 
+function Get-AiCliListedEffort {
+    param($Profile)
+    if ((Get-AiCliProperty $Profile 'engine') -in @('codex','claude')) {
+        $preference = Get-AiCliProperty (Get-AiCliProperty $Profile 'preferences') 'effort'
+        if ($preference) { return $preference }
+    }
+    return Get-AiCliProperty $Profile 'defaultEffort'
+}
+
 function Invoke-AiCliProfileCommand {
     param($Tokens)
     $tokenList = ConvertTo-AiCliTokenList $Tokens
@@ -246,7 +255,7 @@ function Invoke-AiCliProfileCommand {
             if ($json) {
                 $rows = @($list | ForEach-Object {
                     $models = Get-AiCliProperty $_ 'models'
-                    $requestedEffort = [string](Get-AiCliProperty $_ 'defaultEffort')
+                    $requestedEffort = [string](Get-AiCliListedEffort $_)
                     $effortMap = Get-AiCliProperty $_ 'effortMap'
                     $effectiveEffort = [string](Get-AiCliProperty $effortMap $requestedEffort)
                     if (-not $effectiveEffort) { $effectiveEffort = $requestedEffort }
@@ -271,7 +280,7 @@ function Invoke-AiCliProfileCommand {
                 foreach ($p in $list) {
                     if (-not $visibleIdentities.Add((Get-AiCliInteractiveProfileIdentity -Profile $p))) { continue }
                     $models = Get-AiCliProperty $p 'models'
-                    $requestedEffort = [string](Get-AiCliProperty $p 'defaultEffort')
+                    $requestedEffort = [string](Get-AiCliListedEffort $p)
                     $effortMap = Get-AiCliProperty $p 'effortMap'
                     $effectiveEffort = [string](Get-AiCliProperty $effortMap $requestedEffort)
                     if (-not $effectiveEffort) { $effectiveEffort = $requestedEffort }

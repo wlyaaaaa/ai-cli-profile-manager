@@ -127,6 +127,10 @@ function Start-AiCliChildProcess {
     $started = $proc.Start()
     if (-not $started) { throw '无法启动子进程' }
 
+    if ($SessionNote) {
+        try { Set-AiCliLastProfile -Id $SessionNote }
+        catch { Write-AiCliWarn "已启动，未能更新最近使用的配置：$SessionNote" }
+    }
     Register-AiCliActiveSession -Process $proc -Note $SessionNote
 
     if ($Wait) {

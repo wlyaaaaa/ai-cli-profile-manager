@@ -601,8 +601,11 @@ function Invoke-AiCliProfileConfigure {
     if ($dest) { Write-AiCliWarn ("数据去向：{0}" -f $dest) }
 
     $existing = Get-AiCliUserProfile -Id $id
-    if (-not $Model -and $existing) { $Model = [string](Get-AiCliProperty $existing 'modelOverride') }
-    if (-not $ModelCatalog -and $existing) { $ModelCatalog = [string](Get-AiCliProperty $existing 'modelCatalog') }
+    $sameProfile = $existing -and (Get-AiCliProperty $existing 'templateId' $id) -ceq $TemplateId
+    if (-not $Model -and $sameProfile -and (Get-AiCliProperty $template 'requiresSecret' $false)) {
+        $Model = [string](Get-AiCliProperty $existing 'modelOverride')
+    }
+    if (-not $ModelCatalog -and $sameProfile) { $ModelCatalog = [string](Get-AiCliProperty $existing 'modelCatalog') }
     if ($Model) {
         if (-not (Get-AiCliVendorSecretRef -Profile $template) -or $id -ceq $TemplateId) {
             throw 'Use --id with a separate vendor Profile when specifying --model.'
@@ -612,27 +615,34 @@ function Invoke-AiCliProfileConfigure {
     $region = Get-AiCliProperty $template 'region'
     $models = Get-AiCliProperty $template 'models'
     $endpoint = Get-AiCliProperty $template 'endpoint'
+    if ($sameProfile -and [bool](Get-AiCliProperty $template 'flexible' $true)) {
+        $savedModels = Get-AiCliProperty $existing 'models'
+        if (Get-AiCliProperty $savedModels 'primary') { $models = $savedModels }
+        if ((Get-AiCliProperty $template 'provider') -eq 'ollama' -and (Get-AiCliProperty $existing 'endpoint')) {
+            $endpoint = $existing.endpoint
+        }
+    }
 
     if ((Get-AiCliProperty $template 'provider') -eq 'custom' -or $TemplateId -eq 'claude-custom') {
         $endpoint = Read-Host 'Base URL（Anthropic Messages 兼容，https 或 localhost http）'
         Assert-AiCliEndpointSafe -Url $endpoint
-        $model = Read-Host '主模型 ID'
+        $enteredModel = Read-Host '主模型 ID'
         $small = Read-Host '小模型 ID（可空）'
-        $null = Assert-AiCliModelId -Model $model
+        $null = Assert-AiCliModelId -Model $enteredModel
         if (-not [string]::IsNullOrWhiteSpace($small)) { $null = Assert-AiCliModelId -Model $small }
-        $models = [ordered]@{ primary = $model; small = $small }
+        $models = [ordered]@{ primary = $enteredModel; small = $small }
         $region = 'custom'
     } elseif ([bool](Get-AiCliProperty $template 'flexible' $true) -and
         (Get-AiCliProperty $template 'provider') -eq 'ollama') {
         $enteredEndpoint = Read-Host ("Ollama Base URL（默认 {0}，回车保留）" -f $endpoint)
         if (-not [string]::IsNullOrWhiteSpace($enteredEndpoint)) {
-            Assert-AiCliEndpointSafe -Url $enteredEndpoint
             $endpoint = $enteredEndpoint
         }
-        $model = Read-Host ("模型 ID（默认 {0}，回车保留）" -f (Get-AiCliProperty $models 'primary'))
-        if (-not [string]::IsNullOrWhiteSpace($model)) {
-            $null = Assert-AiCliModelId -Model $model
-            $models = [ordered]@{ primary = $model; small = $model }
+        Assert-AiCliEndpointSafe -Url $endpoint
+        $enteredModel = Read-Host ("模型 ID（默认 {0}，回车保留）" -f (Get-AiCliProperty $models 'primary'))
+        if (-not [string]::IsNullOrWhiteSpace($enteredModel)) {
+            $null = Assert-AiCliModelId -Model $enteredModel
+            $models = [ordered]@{ primary = $enteredModel; small = $enteredModel }
         }
     } elseif ([bool](Get-AiCliProperty $template 'workspaceBaseUrlRequired' $false)) {
         if ($ReuseSecretFrom) {
@@ -665,18 +675,18 @@ function Invoke-AiCliProfileConfigure {
                 "https://$ws.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
             }
         }
-        $model = Read-Host ("主模型（默认 {0}）" -f (Get-AiCliProperty $models 'primary'))
-        if (-not [string]::IsNullOrWhiteSpace($model)) {
-            $null = Assert-AiCliModelId -Model $model
-            $models = [ordered]@{ primary = $model; small = (Get-AiCliProperty $models 'small') }
+        $enteredModel = Read-Host ("主模型（默认 {0}）" -f (Get-AiCliProperty $models 'primary'))
+        if (-not [string]::IsNullOrWhiteSpace($enteredModel)) {
+            $null = Assert-AiCliModelId -Model $enteredModel
+            $models = [ordered]@{ primary = $enteredModel; small = (Get-AiCliProperty $models 'small') }
         }
     } elseif ([bool](Get-AiCliProperty $template 'flexible' $true) -and
         (Get-AiCliProperty $template 'engine') -in @('claude', 'interpreter') -and
         (Get-AiCliProperty $template 'provider') -ne 'anthropic') {
-        $model = Read-Host ("主模型（默认 {0}，回车保留）" -f (Get-AiCliProperty $models 'primary'))
-        if (-not [string]::IsNullOrWhiteSpace($model)) {
-            $null = Assert-AiCliModelId -Model $model
-            $models = [ordered]@{ primary = $model; small = (Get-AiCliProperty $models 'small') }
+        $enteredModel = Read-Host ("主模型（默认 {0}，回车保留）" -f (Get-AiCliProperty $models 'primary'))
+        if (-not [string]::IsNullOrWhiteSpace($enteredModel)) {
+            $null = Assert-AiCliModelId -Model $enteredModel
+            $models = [ordered]@{ primary = $enteredModel; small = (Get-AiCliProperty $models 'small') }
         }
     }
 
@@ -698,11 +708,19 @@ function Invoke-AiCliProfileConfigure {
         secretRef     = $secretRef
         updatedUtc    = (Get-Date).ToUniversalTime().ToString('o')
     }
+    if ($sameProfile) {
+        foreach ($key in $existing.Keys) {
+            if ($key -in @('modelOverride','modelCatalog')) { continue }
+            if ($userProf.Contains($key) -and $key -ne 'displayName') { continue }
+            $userProf[$key] = $existing[$key]
+        }
+    }
     if ($Model) {
         $userProf['modelOverride'] = $Model
         $userProf['modelCatalog'] = $ModelCatalog
         $userProf['models'] = @{ primary=$Model; small=$Model; candidates=@($Model) }
     }
+    Assert-AiCliProfileDoesNotUseRetiredModel -Profile $userProf -Context '配置目标'
     Save-AiCliUserProfile -Profile $userProf
     Write-AiCliSuccess "已保存 Profile: $id"
     Write-AiCliInfo "下一步：aicli doctor $id"

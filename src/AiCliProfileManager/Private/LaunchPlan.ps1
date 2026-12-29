@@ -301,7 +301,6 @@ function Start-AiCliProfile {
         }
     }
 
-    Set-AiCliLastProfile -Id $ProfileId
     $code = Start-AiCliChildProcess -StartInfo $psi -Wait `
         -SessionNote $ProfileId -GpuBrokerManagementOrigin $gpuBrokerOrigin
     return $code
