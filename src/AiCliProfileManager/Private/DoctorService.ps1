@@ -16,6 +16,66 @@ function New-AiCliCheck {
     return $o
 }
 
+function Get-AiCliDoctorDependencies {
+    param([switch]$ProbeOllama, [int]$TimeoutMs = 60000)
+    $results = @{}
+    $jobs = @{}
+    # Workers own their module state. Only successful version evidence returns to the caller's cache.
+    $probe = {
+        param($manifest, $resolved, $timeout)
+        $ErrorActionPreference = 'Stop'
+        if ($null -eq $resolved) {
+            return Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 2
+        }
+        $module = Import-Module $manifest -PassThru
+        & $module {
+            param($cli, $ms)
+            Get-AiCliResolvedCliVersionEvidence -Resolved $cli -TimeoutMs $ms
+        } $resolved $timeout
+    }
+    try {
+        foreach ($name in 'codex','claude','ollama') {
+            $worker = $null
+            try {
+                $resolved = $null
+                $key = $null
+                if ($name -eq 'ollama') {
+                    if (-not $ProbeOllama) { continue }
+                } else {
+                    $resolved = Resolve-AiCliLaunchExecutable -Name $name
+                    if (-not $resolved) { continue }
+                    $key = Get-AiCliVersionEvidenceKey $resolved
+                    if (-not $key) { continue }
+                    if ($script:AiCliVersionEvidenceCache.ContainsKey($key)) {
+                        $results[$name] = $script:AiCliVersionEvidenceCache[$key]
+                        continue
+                    }
+                }
+                $worker = [powershell]::Create()
+                $null = $worker.AddScript($probe).AddArgument("$PSScriptRoot/../AiCliProfileManager.psd1").AddArgument($resolved).AddArgument($TimeoutMs)
+                $jobs[$name] = @{ worker=$worker; pending=$worker.BeginInvoke(); key=$key }
+            } catch {
+                if ($worker) { $worker.Dispose() }
+            }
+        }
+        try { $results.interpreter = Resolve-AiCliInterpreterExecutable -TimeoutMs $TimeoutMs }
+        catch { $results.interpreterError = Protect-AiCliSecretText $_.Exception.Message }
+        foreach ($name in $jobs.Keys) {
+            $job = $jobs[$name]
+            try {
+                $items = $job.worker.EndInvoke($job.pending)
+                if ($items.Count -eq 1 -and $null -ne $items[0]) {
+                    $results[$name] = $items[0]
+                    if ($job.key) { $script:AiCliVersionEvidenceCache[$job.key] = $items[0] }
+                }
+            } catch { Write-Verbose "$name 探测失败。" }
+        }
+    } finally {
+        foreach ($job in $jobs.Values) { $job.worker.Dispose() }
+    }
+    return $results
+}
+
 function Invoke-AiCliDoctor {
     param(
         [string]$ProfileId,
@@ -35,31 +95,29 @@ function Invoke-AiCliDoctor {
     $psOk = $psVer.Major -ge 7
     $checks.Add((New-AiCliCheck -Id 'platform.powershell' -Status $(if ($psOk) { '通过' } else { '不可用' }) -Summary "PowerShell $psVer" -NextStep $(if (-not $psOk) { '请安装 PowerShell 7: https://github.com/PowerShell/PowerShell/releases' }))) | Out-Null
 
-    $codexResolved = Resolve-AiCliLaunchExecutable -Name 'codex'
-    $codexEvidence = if ($codexResolved) { Get-AiCliResolvedCliVersionEvidence -Resolved $codexResolved } else { $null }
+    $ollamaEnabled = Test-AiCliOllamaProfilesEnabled
+    $ollama = if ($ollamaEnabled) { Find-AiCliCommandPath 'ollama' }
+    $deps = Get-AiCliDoctorDependencies -ProbeOllama:([bool]$ollama)
+    $codexEvidence = $deps['codex']
     $checks.Add((New-AiCliCheck -Id 'dep.codex' -Status $(if ($codexEvidence) { '通过' } else { '可用但有限制' }) -Summary $(if ($codexEvidence) { "Codex: $($codexEvidence.Kind) → $($codexEvidence.FileName)" } else { 'Codex 未安装或无法取得版本' }) -NextStep $(if (-not $codexEvidence) { 'npm install -g @openai/codex，或安装 Codex 桌面版' }))) | Out-Null
     if ($codexEvidence) {
         $checks.Add((New-AiCliCheck -Id 'dep.codex.version' -Status '通过' -Summary $codexEvidence.Version)) | Out-Null
     }
 
-    $claudeResolved = Resolve-AiCliLaunchExecutable -Name 'claude'
-    $claudeEvidence = if ($claudeResolved) { Get-AiCliResolvedCliVersionEvidence -Resolved $claudeResolved } else { $null }
+    $claudeEvidence = $deps['claude']
     $checks.Add((New-AiCliCheck -Id 'dep.claude' -Status $(if ($claudeEvidence) { '通过' } else { '可用但有限制' }) -Summary $(if ($claudeEvidence) { "Claude Code: $($claudeEvidence.Kind) → $($claudeEvidence.FileName)" } else { 'Claude Code 未安装或无法取得版本' }) -NextStep $(if (-not $claudeEvidence) { 'irm https://claude.ai/install.ps1 | iex' }))) | Out-Null
     if ($claudeEvidence) {
         $checks.Add((New-AiCliCheck -Id 'dep.claude.version' -Status '通过' -Summary $claudeEvidence.Version)) | Out-Null
     }
 
-    $ollama = $null
-    if (Test-AiCliOllamaProfilesEnabled) {
-        $ollama = Find-AiCliCommandPath 'ollama'
+    if ($ollamaEnabled) {
         $checks.Add((New-AiCliCheck -Id 'dep.ollama' -Status $(if ($ollama) { '通过' } else { '可用但有限制' }) -Summary $(if ($ollama) { "Ollama: $ollama" } else { 'Ollama 未安装（仅本地模型 Profile 需要）' }))) | Out-Null
     } else {
         $checks.Add((New-AiCliCheck -Id 'dep.ollama' -Status '通过' -Summary 'Ollama 模型已停用')) | Out-Null
     }
 
-    $oi = $null
-    $oiError = $null
-    try { $oi = Resolve-AiCliInterpreterExecutable } catch { $oiError = Protect-AiCliSecretText $_.Exception.Message }
+    $oi = $deps['interpreter']
+    $oiError = $deps['interpreterError']
     if ($oi) {
         $oiSummary = "Open Interpreter Rust $($oi.Version): $($oi.Kind) → $($oi.FileName)"
         $checks.Add((New-AiCliCheck -Id 'dep.interpreter' -Status '通过' -Summary $oiSummary)) | Out-Null
@@ -94,22 +152,12 @@ function Invoke-AiCliDoctor {
 
     # Ollama public default. Non-default gateways belong in user Profiles.
     if ($ollama) {
-        $ollamaOk = $false
-        $ollamaSummary = $null
-        foreach ($probe in @(
-            @{ Url = 'http://127.0.0.1:11434/api/tags'; Label = '11434/api/tags' }
-        )) {
-            try {
-                $tags = Invoke-RestMethod -Uri $probe.Url -TimeoutSec 2 -ErrorAction Stop
-                $models = Get-AiCliProperty $tags 'models'
-                if (-not $models) { $models = Get-AiCliProperty $tags 'data' }
-                $count = @($models).Count
-                $ollamaOk = $true
-                $ollamaSummary = "Ollama 可达 $($probe.Label)，条目=$count"
-                break
-            } catch {}
-        }
-        if ($ollamaOk) {
+        if ($deps.ContainsKey('ollama')) {
+            $tags = $deps['ollama']
+            $models = Get-AiCliProperty $tags 'models'
+            if (-not $models) { $models = Get-AiCliProperty $tags 'data' }
+            $count = @($models).Count
+            $ollamaSummary = "Ollama 可达 11434/api/tags，条目=$count"
             $checks.Add((New-AiCliCheck -Id 'ollama.service' -Status '通过' -Summary $ollamaSummary)) | Out-Null
         } else {
             $checks.Add((New-AiCliCheck -Id 'ollama.service' -Status '可用但有限制' -Summary 'Ollama 默认端点 11434 不可达' -NextStep '启动 Ollama，或在用户 Profile 中配置其他 loopback 端口')) | Out-Null
@@ -136,7 +184,7 @@ function Invoke-AiCliDoctor {
             }
             $transport = Get-AiCliProperty $merged 'transport'
             $engine = Get-AiCliProperty $merged 'engine'
-            $profileCliEvidence = Get-AiCliProfileCliIdentityEvidence -MergedProfile $merged
+            $profileCliEvidence = Get-AiCliProfileCliIdentityEvidence -MergedProfile $merged -InterpreterTimeoutMs 60000
             $enginePath = if ($profileCliEvidence) { $profileCliEvidence.FileName } else { $null }
             $checks.Add((New-AiCliCheck -Id 'profile.engine_cli' -Status $(if ($enginePath) { '通过' } else { '不可用' }) -Summary $(if ($enginePath) { "目标 CLI 已找到: $engine" } else { "目标 CLI 未安装: $engine" }))) | Out-Null
             $minimumVersion = Test-AiCliProfileMinimumCliVersion -MergedProfile $merged -VersionEvidence $profileCliEvidence
