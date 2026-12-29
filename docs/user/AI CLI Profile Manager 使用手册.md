@@ -306,7 +306,7 @@ aicli eject claude-custom --output .\export-claude-custom
 ```powershell
 aicli start claude-official -- --effort high
 aicli start claude-official -- --permission-mode acceptEdits
-aicli start codex-official -- --model gpt-5.6-terra
+aicli start codex-official -- --model gpt-6.3-astra
 ```
 
 与本工具启动计划冲突的 Provider、认证、`--profile`、`--settings` 或 `-c` 覆盖会被拒绝。不要用透传参数绕过 Profile 的安全边界。
