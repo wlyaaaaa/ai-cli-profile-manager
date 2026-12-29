@@ -76,7 +76,7 @@ function Get-AiCliPlanVersionEvidence {
 }
 
 function Get-AiCliProfileCliIdentityEvidence {
-    param([Parameter(Mandatory)]$MergedProfile)
+    param([Parameter(Mandatory)]$MergedProfile, [int]$InterpreterTimeoutMs = 0)
     $engine = [string](Get-AiCliProperty $MergedProfile 'engine')
     try {
         $resolved = switch ($engine) {
@@ -95,7 +95,7 @@ function Get-AiCliProfileCliIdentityEvidence {
                 break
             }
             'claude' { Resolve-AiCliLaunchExecutable -Name 'claude'; break }
-            'interpreter' { Resolve-AiCliInterpreterExecutable; break }
+            'interpreter' { Resolve-AiCliInterpreterExecutable -TimeoutMs $InterpreterTimeoutMs; break }
             default { $null }
         }
         if (-not $resolved) { return $null }

@@ -2479,7 +2479,7 @@ function Resolve-AiCliLaunchExecutable {
 
 $script:AiCliVersionEvidenceCache = @{}
 
-function Get-AiCliResolvedCliVersionEvidence {
+function Get-AiCliVersionEvidenceKey {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Resolved)
     $fileName = [string](Get-AiCliProperty $Resolved 'FileName')
@@ -2493,13 +2493,22 @@ function Get-AiCliResolvedCliVersionEvidence {
             $signatureParts.Add("$($item.Length):$($item.LastWriteTimeUtc.Ticks)") | Out-Null
         }
     }
-    $cacheKey = $signatureParts -join '|'
+    return $signatureParts -join '|'
+}
+
+function Get-AiCliResolvedCliVersionEvidence {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Resolved, [int]$TimeoutMs = 60000)
+    $cacheKey = Get-AiCliVersionEvidenceKey -Resolved $Resolved
+    if (-not $cacheKey) { return $null }
     if ($script:AiCliVersionEvidenceCache.ContainsKey($cacheKey)) {
         return $script:AiCliVersionEvidenceCache[$cacheKey]
     }
+    $fileName = [string](Get-AiCliProperty $Resolved 'FileName')
+    $prefix = @((Get-AiCliProperty $Resolved 'PrefixArgs') | ForEach-Object { [string]$_ })
     try {
         $result = Invoke-AiCliChildCapture -FileName $fileName `
-            -ArgumentList (@($prefix) + @('--version')) -TimeoutMs 60000 -CloseStdIn
+            -ArgumentList (@($prefix) + @('--version')) -TimeoutMs $TimeoutMs -CloseStdIn
         if ([int]$result.ExitCode -ne 0) { return $null }
         $combined = @([string]$result.StdOut, [string]$result.StdErr) -join "`n"
         $line = @($combined -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -First 1)

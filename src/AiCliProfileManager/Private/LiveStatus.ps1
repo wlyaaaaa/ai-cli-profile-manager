@@ -9,8 +9,52 @@ function Write-AiCliLiveJson {
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp } }
 }
 
+function Get-AiCliInstallComparison {
+    param($SourceRoot, $InstalledRoot, $Files, $CachePath, [switch]$Reuse)
+
+    # Only the source/installation projection is reusable. Never cache Profile or test data.
+    $InstalledRoot = [IO.Path]::GetFullPath($InstalledRoot)
+    $stamp = [Text.StringBuilder]::new("$SourceRoot|$InstalledRoot")
+    $pairs = foreach ($f in $Files) {
+        $relative = $f.Substring('src/AiCliProfileManager/'.Length)
+        $source = [IO.FileInfo]::new([IO.Path]::Combine($SourceRoot, $f))
+        $target = [IO.FileInfo]::new([IO.Path]::Combine($InstalledRoot, $relative))
+        [void]$stamp.Append("|$relative")
+        foreach ($file in $source,$target) {
+            if ($file.Exists) {
+                [void]$stamp.Append("|$($file.Length):$($file.CreationTimeUtc.Ticks):$($file.LastWriteTimeUtc.Ticks)")
+            } else { [void]$stamp.Append('|missing') }
+        }
+        @{ name=$relative; source=$source; target=$target }
+    }
+    $key = Get-AiCliContentHash -Text $stamp.ToString()
+    if ($Reuse -and $CachePath -and [IO.File]::Exists($CachePath)) {
+        try {
+            $saved = [IO.File]::ReadAllText($CachePath) | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+            if ($saved.key -ceq $key -and $saved.different -is [array] -and
+                $saved.matched + $saved.different.Count -eq $Files.Count) { return $saved }
+        } catch { Write-Verbose '安装比对缓存不可读，重新核对。' }
+    }
+    $matched = 0
+    $different = foreach ($pair in $pairs) {
+        if (-not $pair.target.Exists) {
+            @{ name=$pair.name; state='missing' }
+        } elseif (-not $pair.source.Exists -or $pair.source.Length -ne $pair.target.Length -or
+            (Get-FileHash -LiteralPath $pair.source.FullName -ErrorAction Stop).Hash -ne
+            (Get-FileHash -LiteralPath $pair.target.FullName -ErrorAction Stop).Hash) {
+            @{ name=$pair.name; state='changed' }
+        } else { $matched++ }
+    }
+    $result = @{ key=$key; matched=$matched; different=@($different | Where-Object { $_ }) }
+    if ($CachePath) {
+        try { Write-AiCliLiveJson -Path $CachePath -Value $result -Compress }
+        catch { Write-Verbose '未能保存安装比对缓存。' }
+    }
+    return $result
+}
+
 function Update-AiCliLiveStatus {
-    param([string]$SourceRoot, [string]$InstalledRoot, [string]$OutputRoot, [switch]$ExportOnly)
+    param([string]$SourceRoot, [string]$InstalledRoot, [string]$OutputRoot, [switch]$ExportOnly, [switch]$ReuseInstallCheck)
     $paths = Get-AiCliAppPaths
     $configPath = Join-Path $paths.LocalRoot 'live-source.json'
     if ($SourceRoot) { $SourceRoot = Resolve-AiCliFilePath $SourceRoot }
@@ -49,20 +93,14 @@ function Update-AiCliLiveStatus {
         if ($installed) { $InstalledRoot = Split-Path -Parent $installed.Path }
     }
     $version = if ($InstalledRoot) { [string](Import-PowerShellDataFile (Join-Path $InstalledRoot 'AiCliProfileManager.psd1')).ModuleVersion } else { $null }
-    $files = @(git -C $SourceRoot ls-files --cached --others --exclude-standard -- 'src/AiCliProfileManager')
+    $files = @(git -C $SourceRoot -c core.quotePath=false ls-files --cached --others --exclude-standard -- 'src/AiCliProfileManager')
     if ($LASTEXITCODE -ne 0) { throw '无法读取项目源文件清单' }
-    $matched = 0
-    $different = [Collections.Generic.List[object]]::new()
-    foreach ($f in $files) {
-        $relative = $f.Substring('src/AiCliProfileManager/'.Length)
-        if (-not $InstalledRoot) { continue }
-        $target = Join-Path $InstalledRoot $relative
-        if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
-            $different.Add(@{ name = $relative; state = 'missing' })
-        } elseif ((Get-FileHash -LiteralPath (Join-Path $SourceRoot $f)).Hash -ne (Get-FileHash -LiteralPath $target).Hash) {
-            $different.Add(@{ name = $relative; state = 'changed' })
-        } else { $matched++ }
+    $comparison = @{ matched=0; different=@() }
+    if ($InstalledRoot) {
+        $cachePath = if (-not $ExportOnly) { Join-Path $paths.CacheDir 'live-install.json' }
+        $comparison = Get-AiCliInstallComparison $SourceRoot $InstalledRoot $files $cachePath -Reuse:$ReuseInstallCheck
     }
+    $matched = $comparison.matched
     $agents = @($rows | Where-Object level -eq 'agent')
     $text = @($rows | Where-Object text_pass)
     $passed = @($agents | Where-Object agent_pass)
@@ -104,7 +142,7 @@ function Update-AiCliLiveStatus {
             history = @{ tested = $rows.Count; text_passed = $text.Count; agent_tested = $agents.Count; agent_passed = $passed.Count }
         }
     }
-    $metrics.install_details = @{ version = $version; matched_files = $matched; source_files = $files.Count; different_files = $different.ToArray() }
+    $metrics.install_details = @{ version = $version; matched_files = $matched; source_files = $files.Count; different_files = $comparison.different }
     $bridgePath = Join-Path $paths.LocalRoot 'desktop/state.json'
     if (Test-Path -LiteralPath $bridgePath) {
         $bridge = Get-Content -LiteralPath $bridgePath -Raw | ConvertFrom-Json -AsHashtable -DateKind String

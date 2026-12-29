@@ -38,7 +38,11 @@
         Write-Host (Protect-AiCliSecretText $_.Exception.Message) -ForegroundColor Red
         return (Get-AiCliExitCode InternalError)
     } finally {
-        try { Update-AiCliLiveStatus } catch { Write-Verbose '项目页数据未更新；保留上次采样。' }
+        try {
+            $ordinary = $Tokens -and ($Tokens[0] -in 'version','help','start','run','native','eject' -or
+                ($Tokens[0] -eq 'profile' -and $Tokens.Count -gt 1 -and $Tokens[1] -in 'list','show'))
+            Update-AiCliLiveStatus -ReuseInstallCheck:$ordinary
+        } catch { Write-Verbose '项目页数据未更新；保留上次采样。' }
         if ($DataRoot) {
             Set-AiCliDataRootOverride -Path $null
         }

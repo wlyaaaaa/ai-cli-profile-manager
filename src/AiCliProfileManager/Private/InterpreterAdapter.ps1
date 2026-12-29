@@ -15,14 +15,21 @@ function Get-AiCliInterpreterPreferredPath {
 function Get-AiCliInterpreterVersionInfo {
     param(
         [Parameter(Mandatory)][string]$FileName,
-        [string[]]$PrefixArgs = @()
+        [string[]]$PrefixArgs = @(),
+        [int]$TimeoutMs = 0
     )
 
     $raw = ''
     $exitCode = -1
     try {
-        $raw = (& $FileName @PrefixArgs '--version' 2>&1 | Out-String).Trim()
-        $exitCode = $LASTEXITCODE
+        if ($TimeoutMs) {
+            $capture = Invoke-AiCliChildCapture -FileName $FileName -ArgumentList ($PrefixArgs + '--version') -TimeoutMs $TimeoutMs -CloseStdIn
+            $raw = ("$($capture.StdOut)`n$($capture.StdErr)").Trim()
+            $exitCode = $capture.ExitCode
+        } else {
+            $raw = (& $FileName @PrefixArgs '--version' 2>&1 | Out-String).Trim()
+            $exitCode = $LASTEXITCODE
+        }
     } catch {
         $raw = $_.Exception.Message
     }
@@ -54,6 +61,7 @@ function Get-AiCliInterpreterVersionInfo {
 }
 
 function Resolve-AiCliInterpreterExecutable {
+    param([int]$TimeoutMs = 0)
     $candidates = [System.Collections.Generic.List[object]]::new()
     $preferred = Get-AiCliInterpreterPreferredPath
     if (Test-Path -LiteralPath $preferred) {
@@ -77,7 +85,7 @@ function Resolve-AiCliInterpreterExecutable {
     foreach ($candidate in $candidates) {
         $file = [string](Get-AiCliProperty $candidate 'FileName')
         $prefix = @((Get-AiCliProperty $candidate 'PrefixArgs') | ForEach-Object { $_ })
-        $versionInfo = Get-AiCliInterpreterVersionInfo -FileName $file -PrefixArgs $prefix
+        $versionInfo = Get-AiCliInterpreterVersionInfo -FileName $file -PrefixArgs $prefix -TimeoutMs $TimeoutMs
         if ($versionInfo.Family -eq 'rust' -and $versionInfo.Supported) {
             return [pscustomobject]@{
                 FileName   = $file
