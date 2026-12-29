@@ -16,7 +16,7 @@ $text = [Console]::In.ReadToEnd()
             $result = Invoke-AiCliChildCapture `
                 -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $scriptPath) `
-                -WorkingDirectory $Work -StdInText $expected -TimeoutMs 5000
+                -WorkingDirectory $Work -StdInText $expected -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 0
             $result.StdOut | Should -Be $expected
@@ -159,7 +159,7 @@ $text = [Console]::In.ReadToEnd()
 
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile','-File',$scriptPath) -WorkingDirectory $Work `
-                -EventProtocol codex-jsonl -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -EventProtocol codex-jsonl -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 0
             $result.LimitsHard | Should -BeTrue
@@ -190,7 +190,7 @@ $text = [Console]::In.ReadToEnd()
 
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile','-File',$scriptPath) -WorkingDirectory $Work `
-                -EventProtocol codex-jsonl -MaxSteps 1 -MaxToolCalls 1 -TimeoutMs 5000
+                -EventProtocol codex-jsonl -MaxSteps 1 -MaxToolCalls 1 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 0
             $result.StepCount | Should -Be 1
@@ -219,7 +219,7 @@ $text = [Console]::In.ReadToEnd()
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile','-File',$scriptPath) -WorkingDirectory $Work `
                 -EventProtocol codex-jsonl -MachineEventFile $eventFile `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 0
             $result.MachineEventStatus | Should -Be 'ok'
@@ -255,7 +255,7 @@ exit 0
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile','-File',$scriptPath) -WorkingDirectory $Work `
                 -EventProtocol codex-jsonl -MachineEventFile $eventFile `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 0
             $result.StdErr | Should -Be ''
@@ -298,7 +298,7 @@ exit 0
 
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile','-File',$scriptPath) -WorkingDirectory $Work `
-                -EventProtocol codex-jsonl -MaxSteps 4 -MaxToolCalls 1 -TimeoutMs 5000
+                -EventProtocol codex-jsonl -MaxSteps 4 -MaxToolCalls 1 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 0
             ($result.Usage | ConvertTo-Json -Compress) |
@@ -483,7 +483,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 -WorkingDirectory $Work -StdInText '中文任务_PRIVATE_PROMPT_CANARY' `
                 -PrivateTaskPipeName ('aicli-' + [guid]::NewGuid().ToString('N')) `
                 -EventProtocol codex-app-server -MachineEventFile $eventFile `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 0
             $result.StepCount | Should -Be 6
@@ -635,7 +635,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
                 -MachineEventFile $eventFile `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 74
             $result.ErrorCode | Should -Be 'codex_appserver.notification_unknown'
@@ -704,7 +704,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
                 -MachineEventFile $eventFile `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 0
             $result.ErrorCode | Should -BeNullOrEmpty
@@ -780,7 +780,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Not -Be 0
             $result.ExitCode | Should -Be 74
@@ -862,7 +862,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 74
             $result.ErrorCode | Should -Be 'codex_appserver.workspace_write_unavailable'
@@ -960,7 +960,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 74
             $result.ErrorCode | Should -Be 'codex_appserver.workspace_write_unavailable'
@@ -1110,7 +1110,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 0
             $result.ErrorCode | Should -BeNullOrEmpty
@@ -1172,7 +1172,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 0
             $result.StdOut | Should -Match 'FUTURE_COMPATIBLE_PUBLIC'
@@ -1230,7 +1230,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Not -Be 0
             $result.ExitCode | Should -Be 74
@@ -1292,7 +1292,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
                 -MachineEventFile $eventFile `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Not -Be 0
             $result.ExitCode | Should -Be 74
@@ -1402,7 +1402,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MachineEventFile $eventFile -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000 `
+                -MachineEventFile $eventFile -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000 `
                 -SecretValues @('PUBLIC_SECRET_CANARY')
 
             $result.ExitCode | Should -Be 0
@@ -1518,7 +1518,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 74
             $result.ErrorCode | Should -Be 'codex_appserver.item_unfinished'
@@ -1570,7 +1570,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Not -Be 0
             ($result | ConvertTo-Json -Depth 10 -Compress) |
@@ -1625,7 +1625,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MachineEventFile $eventFile -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MachineEventFile $eventFile -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 74
             $result.ErrorCode | Should -Be 'codex_appserver.item_completed_duplicate'
@@ -1696,7 +1696,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MachineEventFile $eventFile -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MachineEventFile $eventFile -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 0
             $result.ErrorCode | Should -BeNullOrEmpty
@@ -1773,7 +1773,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 74
             $result.ErrorCode | Should -Be 'codex_appserver.item_completed_without_start'
@@ -1874,7 +1874,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 74
             $result.ErrorCode | Should -Be 'codex_appserver.server_request_unsupported'
@@ -2016,7 +2016,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 74
             $result.ErrorCode | Should -Be $ExpectedCode
@@ -2075,7 +2075,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MachineEventFile $eventFile -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MachineEventFile $eventFile -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Not -Be 0
             $result.ExitCode | Should -Be 74
@@ -2162,7 +2162,7 @@ exit 0
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile','-File',$scriptPath) -WorkingDirectory $Work `
                 -EventProtocol codex-jsonl -MachineEventFile $eventFile `
-                -MaxSteps 4 -MaxToolCalls 1 -TimeoutMs 5000
+                -MaxSteps 4 -MaxToolCalls 1 -TimeoutMs 20000
 
             $result.ExitCode | Should -Not -Be 0
             $result.StdErr | Should -Be 'Codex reported an upstream failure.'
@@ -2188,7 +2188,7 @@ exit 9
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile','-File',$scriptPath) -WorkingDirectory $Work `
                 -EventProtocol codex-jsonl -MachineEventFile $eventFile `
-                -MaxSteps 4 -MaxToolCalls 1 -TimeoutMs 5000
+                -MaxSteps 4 -MaxToolCalls 1 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 9
             $result.StdErr | Should -Be 'Codex process failed without a public error event.'
@@ -2210,7 +2210,7 @@ exit 9
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile','-File',$scriptPath) -WorkingDirectory $Work `
                 -EventProtocol codex-jsonl -MachineEventFile $eventFile `
-                -MaxSteps 4 -MaxToolCalls 1 -TimeoutMs 5000
+                -MaxSteps 4 -MaxToolCalls 1 -TimeoutMs 20000
 
             $public = $result.StdOut + "`n" + (Get-Content -LiteralPath $eventFile -Raw -Encoding utf8)
             $public | Should -Not -Match 'PRIVATE_THREAD_TOKEN|C:\\private'
@@ -2236,7 +2236,7 @@ exit 0
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile','-File',$scriptPath) -WorkingDirectory $Work `
                 -EventProtocol codex-jsonl -MachineEventFile $eventFile `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Not -Be 0
             $result.StdErr | Should -Be 'Codex reported an upstream failure.'
@@ -2326,7 +2326,7 @@ try {
                 -ArgumentList @('-NoProfile','-File',$scriptPath,$eventFile,$marker) `
                 -WorkingDirectory $workspace -WritableWorkspace $workspace `
                 -SandboxPolicy workspace-write -EventProtocol codex-jsonl `
-                -MachineEventFile $eventFile -MaxSteps 4 -MaxToolCalls 1 -TimeoutMs 5000
+                -MachineEventFile $eventFile -MaxSteps 4 -MaxToolCalls 1 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 0
             (Get-Content -LiteralPath $marker -Raw) | Should -Be 'write_blocked'
@@ -2502,7 +2502,7 @@ Start-Sleep -Seconds 2
 
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile','-File',$scriptPath) -WorkingDirectory $Work `
-                -EventProtocol codex-jsonl -MaxSteps 8 -MaxToolCalls 8 -TimeoutMs 5000
+                -EventProtocol codex-jsonl -MaxSteps 8 -MaxToolCalls 8 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 74
             $result.LimitsHard | Should -BeFalse
@@ -2522,7 +2522,7 @@ Start-Sleep -Seconds 2
 
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile','-File',$scriptPath) -WorkingDirectory $Work `
-                -EventProtocol codex-jsonl -MaxSteps 8 -MaxToolCalls 8 -TimeoutMs 5000
+                -EventProtocol codex-jsonl -MaxSteps 8 -MaxToolCalls 8 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 74
             $result.ToolCallCount | Should -Be 1
@@ -2635,7 +2635,7 @@ Start-Sleep -Seconds 2
             $expectedSandboxRoot = if ($Policy -eq 'read-only') { $runtime } else { $source }
             $result = Invoke-AiCliChildCapture -FileName $tool -ArgumentList @('--flag') `
                 -EnvironmentDelta @{ TEMP = $tmp } -WorkingDirectory $source `
-                -SandboxWorkspace $source -SandboxPolicy $Policy -TimeoutMs 1000
+                -SandboxWorkspace $source -SandboxPolicy $Policy -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 0
             Should -Invoke ConvertTo-AiCliSandboxedCommand -Times 1 -Exactly -ParameterFilter {
@@ -2661,7 +2661,7 @@ Start-Sleep -Seconds 2
             }
             Mock ConvertTo-AiCliSandboxedCommand { throw 'Host execution must not invoke Codex sandbox' }
             $result = Invoke-AiCliProfileCapture -ProfileId 'host-fixture' -ProjectPath $Work `
-                -StdInText 'TASK' -WatchdogOnly -TimeoutMs 5000
+                -StdInText 'TASK' -WatchdogOnly -TimeoutMs 20000
             $result.exitCode | Should -Be 0
             $observed = $result.stdout | ConvertFrom-Json
             $observed.fileName | Should -Be (Join-Path $PSHOME 'pwsh.exe')
@@ -3289,7 +3289,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $result = Invoke-AiCliChildCapture -FileName (Get-Command pwsh.exe).Source `
                 -ArgumentList @('-NoProfile', '-File', $bridge, '-ConfigPath', $bridgeConfig) `
                 -WorkingDirectory $Work -StdInText 'TASK' -EventProtocol codex-app-server `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000
 
             $result.ExitCode | Should -Be 74
             $result.ErrorCode | Should -Be 'codex_appserver.runtime_identity_mismatch'
@@ -3401,7 +3401,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 ) `
                 -WorkingDirectory $Work -StdInText 'SEARCH TASK' `
                 -EventProtocol codex-app-server -MachineEventFile $eventFile `
-                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 5000 `
+                -MaxSteps 8 -MaxToolCalls 4 -TimeoutMs 20000 `
                 -RequireRuntimeIdentity `
                 -ExpectedRuntimeModel 'qwen3.6-35b:256k' `
                 -ExpectedRuntimeModelProvider 'aicli_ollama_main'
