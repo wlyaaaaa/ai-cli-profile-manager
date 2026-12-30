@@ -63,7 +63,7 @@ aicli run abort <run-id> --json
 `/model` 用于选择模型，并可在模型支持时选择 reasoning effort；提供 `/reasoning` 的构建也可从独立入口调整。以当前斜杠菜单为准。启动时可透传模型：
 
 ```powershell
-aicli start codex-official -- --model gpt-6.2-sol
+aicli start codex-official -- --model gpt-6.3-astra
 ```
 
 第三方 Codex Profile 的 Provider 配置由 aicli 管理。不要透传 `-c`、`--config` 或 `--profile` 覆盖 Provider；这些参数与启动计划冲突，会被拒绝。
@@ -72,7 +72,7 @@ DeepSeek Codex 当前使用两个隔离 Profile：`codex-deepseek-flash` 固定�
 
 Qwen 使用两个隔离 exact Codex Profile：`codex-qwen3-7-max-paygo` 固定 `qwen3.7-max-2026-06-08`，`codex-qwen3-8-max-paygo` 固定 `qwen3.8-max-0902`。两者均为北京 Workspace 按量 Responses、983616 context、95% 有效窗口、885254 token（最大上下文 90%）自动压缩阈值，用户 `max` 映射原生最高 `xhigh`。通用 alias、其他快照、preview、Plus、通用 DashScope、Token Plan 与 native model/fallback 参数继续失败关闭。
 
-本机 `Qwen/Qwen3.8-27B` 使用 `codex-ollama-main`，兼容入口 `codex-ollama-qwen3-8-27b` 保留，固定同权重运行标签 `qwen3.8-27b:256k`、Responses、`num_ctx=262144`、`draft_num_predict=0`、`num_batch=128`、`max` 和 no-fallback；OpenCode 对应 `opencode-ollama-qwen3-8-27b`，Desktop 显示 `Qwen3.8 27B MAX (256K)`。1M YaRN 是可选扩展模式，不是 32GB GPU 的默认运行合同。
+本机 `Qwen/Qwen3.8-27B` 使用 `codex-ollama-main`，兼容入口 `codex-ollama-qwen3-8-27b` 保留，固定同权重运行标签 `qwen3.8-27b:256k`、Responses、`num_ctx=262144`、`draft_num_predict=0`、`num_batch=128`、`max` 和 no-fallback；OpenCode 对应 `opencode-ollama-qwen3-8-27b`，Desktop 显示 `Qwen3.8 27B`。1M YaRN 是可选扩展模式，不是 32GB GPU 的默认运行合同。
 
 ### 2.2 权限、沙箱和计划模式
 

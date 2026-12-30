@@ -217,10 +217,11 @@ aicli profile remove qwen-work
 | Codex | Qwen3.8 Max Workspace 按量 Responses | `codex-qwen3-8-max-paygo` |
 | Codex | GLM-5.3 / GLM-5.3-Flash 中国区 Responses | `codex-glm-5-3`、`codex-glm-5-3-flash` |
 | Codex | DeepSeek Flash / V4 Pro（CLI-only）Responses | `codex-deepseek-flash`、`codex-deepseek-v4-pro` |
-| Codex | 本机精确 main / 35B 交叉 / Qwen3.8-27B | `codex-ollama-main`、`codex-ollama-review`、`codex-ollama-qwen3-8-27b` |
+| Codex | 本机精确 main / 35B 交叉 / Qwen3.8-27B / 去限制版 | `codex-ollama-main`、`codex-ollama-review`、`codex-ollama-qwen3-8-27b`、`codex-ollama-qwen3-8-27b-abliterated`、`codex-ollama-qwen3-6-35b-abliterated` |
 | OpenCode | 本机精确 main / Qwen3.8-27B | `opencode-ollama-main`、`opencode-ollama-qwen3-8-27b` |
+| Qwen Code | 本机精确 main | `qwen-code-ollama-main` |
 | Claude Code | Claude 官方登录 | `claude-official` |
-| Claude Code | 本机 Ollama | `claude-ollama` |
+| Claude Code | 本机 Ollama | `claude-ollama`、`claude-ollama-main` |
 | Claude Code | 自定义 Anthropic Messages 兼容端点 | `claude-custom` |
 | Open Interpreter | 本机 Ollama | `oi-ollama` |
 
@@ -257,7 +258,7 @@ pwsh -NoProfile -File scripts/Sync-LocalModelProfiles.ps1 -Apply -Json
 
 该命令保留 262144 上下文、各引擎自己的输出/压缩/启动参数，以及原型号专用入口。换型后按输出的 `manual_review` 复核保留的来源链接和说明文字。复核模型独立修改 `codex-ollama-review.json` 与对应目录。不要覆盖旧型号共用的 catalog 或运行标签。随后预览并应用本项目的统一同步命令，按原有流程安装、运行 `doctor` 并验收实际使用的入口；配置同步成功不表示新模型已通过现场验收。已有受管版本可按 Git 中的原配置回退并重新安装。当前 `Setup-Qwen38-27B256K.ps1` 只负责它命名的 Qwen 版本，不用于创建未来模型。
 
-这些工具供低频、明确选择本地模型时使用。是否调用本地模型由上层 AI 根据任务判断；本地可用不会改变原生子代理的选型，也不会自动替换 Luna Max。
+这些工具供低频、明确选择本地模型时使用。是否调用本地模型由上层 AI 根据任务判断；本地可用不会改变原生子代理的选型，也不会自动替换云端主力模型。
 
 Ollama 公共模板使用默认地址 `127.0.0.1:11434`，不再包含某台机器的私有端口或模型别名。使用前先确认服务和模板所列模型实际存在：
 
@@ -447,7 +448,7 @@ aicli update guide self
 
 `update check` 和 `update guide` 只检查来源、版本并打印同渠道指引，不静默升级 Codex、Claude Code、Ollama 或本工具。识别来源后，应继续使用原安装渠道，避免 npm、WinGet 和原生安装器互相覆盖。
 
-从 `0.3.10` 之前的 AICLI 版本升级时，应使用同一发行包内的 `scripts\Install.ps1`；该安装器会完成旧 Qwen3.7 可验证遗留入口的可恢复隔离，并保留新 06-08 exact Profile。如果预检报告未知或篡改项，安装在写入新版本前中止；请先备份并人工审计，不要绕过门禁。
+当前 `scripts\Install.ps1` 不再执行已完成的一次性 Qwen3.7 退役隔离迁移；正式安装验证成功后会清理身份匹配的旧版本与安装残留，未知身份或重解析点目录会保留并提示。运行时仍精确拒绝已退役的旧 Qwen3.7 入口与模型，保留新 06-08 exact Profile 及用户已有 Profile 与 SecretRef。
 
 #### Open Interpreter Rust 更新
 
@@ -623,20 +624,23 @@ aicli doctor codex-ollama
 ```text
 aicli
 aicli setup
-aicli version
+aicli version [--json]
 aicli help [主题或命令]
 
 aicli profile list [--available] [--json]
 aicli profile show <Profile ID> [--json]
-aicli profile configure <模板 ID> [--id <新 Profile ID>] [--reuse-existing-secret | --reuse-secret-from <Profile ID>]
+aicli profile configure <模板 ID> [--id <新 Profile ID>] [--model <厂商型号>] [--model-catalog <文件名.json>] [--reuse-existing-secret | --reuse-secret-from <Profile ID>]
 aicli profile set-default <Profile ID>
 aicli profile remove <Profile ID> [--yes]
 
 aicli start <Profile ID> [--project <项目路径>] [-- <原生参数...>]
-aicli run <Profile ID> --stdin --json --project <项目路径> [--sandbox-policy <policy>] [--no-web-search] [-- <原生参数...>]
+aicli run start <Profile ID> --stdin --json --project <项目路径> [--background] [--dry-run] [--sandbox-policy <policy>] [--no-web-search] [-- <原生参数...>]
+aicli run status|abort <run-id> --json
+aicli run resume <run-id> --json [--background]
 aicli native <Profile ID>
 aicli eject <Profile ID> [--output <新目录>]
 
+aicli diagnose --json [--bridge-registry <登记文件>]
 aicli doctor [Profile ID] [--json]
 aicli test <Profile ID> --live [--level text|tool|agent|all] [--yes] [--json]
 

@@ -118,7 +118,7 @@ aicli test <Codex Profile ID> --live --level agent --yes --json
 - Agent 回执必须另行证明同一 exact thread 的可恢复执行、至少一次真实工具活动、完整进程树清理与独立 verifier 通过；`all` 不隐式包含 Agent 测试。
 - Codex machine run 默认提供受管 `public_web_search`；回执记录 `enabled/provider/searches/eventEvidence`，事件仅记录 `web_search` 生命周期和计数，不含 query/result。2026-08-13 源码入口已由本地 `qwen-main-v1` 真实完成一次搜索并返回 `SEARCH_DONE`；该次未启用 event-file，不能冒充安装态或 durable GUI JSONL acceptance。
 
-`0.3.10` 起的安装器会只读预检 Qwen3.7 遗留入口；只有能用 marker/body/state/hash 和模块 Manifest 身份证明由 AICLI 管理的旧文件才会移入可恢复 quarantine。新 06-08 exact Profile、受管 TOML/state 与被引用目录会保留。未知/篡改/reparse 项会阻断安装且不会被删除；SecretRef 与密钥不参与迁移。
+历史 `0.3.10` 阶段曾由安装器执行一次性 Qwen3.7 遗留入口隔离迁移；当前 `0.3.19` 的 `scripts/Install.ps1` 已清理该一次性迁移，正式安装验证成功后仅清理身份匹配的旧版本与安装残留，未知身份或重解析点目录会保留并提示。运行时仍精确拒绝已退役入口，保留新 06-08 exact Profile、用户 Profile 与 SecretRef。
 
 `0.3.12` 复用 `0.3.11` 的可恢复 Codex run：`thread/start ephemeral=false`、`thread/resume`、同 thread/session 和全部身份回读、进程丢失/配额暂停恢复、append-only 分段 hash 链、最多 3 次瞬态 exact-resume 与累计 token 差分计费证据都有确定性测试；新增显式 Agent fixture/verifier，并已由上述本地 Qwen3.8-27B 安装版真实 Agent Live 闭合 source/install/runtime/live 四层证据。该次没有发生中断，因此只证明正常 Agent 路径；中断恢复仍引用 `0.3.11` 的同线程定向 kill→resume Live 与本版本确定性回归，不能把 resume_count=0 写成一次恢复。旧 `0.3.10` ephemeral 会话未登记持久 run 身份，不得伪造为可恢复。
 

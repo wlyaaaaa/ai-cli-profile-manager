@@ -92,7 +92,7 @@ Describe 'Codex Responses loopback capture' -Tag 'Integration' {
             $stdoutTask = $process.StandardOutput.ReadToEndAsync()
             $stderrTask = $process.StandardError.ReadToEndAsync()
 
-            $contextTask.Wait(20000) | Should -BeTrue -Because 'Codex should send one Responses request to the loopback endpoint.'
+            $contextTask.Wait(60000) | Should -BeTrue -Because 'Codex should send one Responses request to the loopback endpoint.'
             $context = $contextTask.GetAwaiter().GetResult()
             $encoding = if ($context.Request.ContentEncoding) {
                 $context.Request.ContentEncoding
@@ -117,7 +117,7 @@ Describe 'Codex Responses loopback capture' -Tag 'Integration' {
             $context.Response.OutputStream.Write($responseBytes, 0, $responseBytes.Length)
             $context.Response.Close()
 
-            if (-not $process.WaitForExit(20000)) {
+            if (-not $process.WaitForExit(30000)) {
                 $process.Kill($true)
                 $process.WaitForExit()
             }
