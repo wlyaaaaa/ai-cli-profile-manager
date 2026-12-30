@@ -37,6 +37,7 @@ internal sealed partial class RpcTransport
             !CanonicalGuid(threadId)) return;
         if (method is "thread/unsubscribe" or "thread/archive" or "thread/delete") unsubscribedRetryThreads[threadId] = 0;
         if (transientRetries.TryGetValue(threadId, out var attempt)) attempt.Changed.TrySetResult();
+        ObserveCodexWakeClientRequest(method, threadId);
     }
 
     private void ObserveRetryResubscription(ClientRequestContext context, JsonObject response)
@@ -52,6 +53,7 @@ internal sealed partial class RpcTransport
             notification["params"] is not JsonObject args || !TryGetString(args["threadId"], out var threadId) ||
             args["turn"] is not JsonObject turn || !TryGetString(turn["id"], out var turnId) ||
             !CanonicalGuid(threadId) || !CanonicalGuid(turnId)) return;
+        ObserveCodexWakeTurn(threadId, turnId, method == "turn/started", turn);
         ObserveReportTurn(threadId, turnId, method == "turn/started");
         if (transientRetries.TryGetValue(threadId, out var previous))
         {

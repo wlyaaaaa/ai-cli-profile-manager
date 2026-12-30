@@ -132,6 +132,8 @@ internal sealed partial class RpcTransport
                 CancellationToken.None);
             var inputTask = ReadClientAsync(clientInput, shutdown.Token);
             var exitTask = process.WaitForExitAsync();
+            if (OperatingSystem.IsWindows())
+                TrackBackgroundWork(ReceiveCodexWakeAsync(shutdown.Token));
 
             var first = await Task.WhenAny(inputTask, exitTask, Task.Delay(Timeout.Infinite, shutdown.Token)).ConfigureAwait(false);
             if (shutdown.IsCancellationRequested)
@@ -485,6 +487,7 @@ internal sealed partial class RpcTransport
             return;
         if (method == "thread/closed" && TryGetString(parameters["threadId"], out var closed))
         {
+            ObserveCodexWakeThreadClosed(closed);
             ObserveReportTurn(closed, null, false);
             desktopResumedThreads.TryRemove(closed, out _);
         }
