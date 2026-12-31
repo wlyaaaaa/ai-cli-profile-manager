@@ -79,6 +79,20 @@ while ($null -ne ($requestLine = [Console]::In.ReadLine())) {
             $null = Write-FakeRpcLine @{ id = $request.id; result = $env:AICLI_DESKTOP_APPROVAL_NOTICES }
         }
         'model/list' {
+            $requestedProvider = if ($null -ne $request.params -and $null -ne $request.params.modelProvider) {
+                [string]$request.params.modelProvider
+            } else { '' }
+            if ($requestedProvider -and $requestedProvider -ne 'openai') {
+                $null = Write-FakeRpcLine @{
+                    id = $request.id
+                    error = @{
+                        code = -32600
+                        message = "This chat uses model provider '$requestedProvider', which is no longer configured."
+                        data = @{ type = 'modelProviderNotConfigured'; modelProvider = $requestedProvider }
+                    }
+                }
+                continue
+            }
             $catalogArg = @($forwardedArgs | Where-Object { $_ -like 'model_catalog_json=*' } | Select-Object -Last 1)
             $catalog = $null
             if ($catalogArg.Count) {

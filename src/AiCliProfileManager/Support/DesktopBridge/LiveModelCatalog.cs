@@ -11,6 +11,8 @@ internal sealed class LiveModelCatalog
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan RefreshLimit = TimeSpan.FromMinutes(2);
     private readonly JsonObject startupPlan;
+    private readonly Dictionary<string, HashSet<string>> managedProviderModels = new(StringComparer.Ordinal);
+    private readonly HashSet<string> managedModels = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly Dictionary<string, Snapshot> snapshots = new(StringComparer.Ordinal);
     private readonly Queue<string> snapshotOrder = new();
@@ -25,6 +27,29 @@ internal sealed class LiveModelCatalog
     {
         startupPlan = (JsonObject)plan.DeepClone();
         advertisedOfficial = startupPlan["upstreamModels"] as JsonArray;
+        var modelProviders = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var value in startupPlan["models"]?.AsArray() ?? [])
+        {
+            if (value is not JsonObject entry) continue;
+            var model = entry["model"]?.GetValue<string>();
+            var provider = entry["routeProviderId"]?.GetValue<string>() ?? entry["providerId"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(model) || string.IsNullOrWhiteSpace(provider)) continue;
+            modelProviders[model] = provider;
+            managedModels.Add(model);
+            if (!managedProviderModels.TryGetValue(provider, out var set))
+                managedProviderModels[provider] = set = new HashSet<string>(StringComparer.Ordinal);
+            set.Add(model);
+        }
+        foreach (var value in startupPlan["legacyModels"]?.AsArray() ?? [])
+        {
+            if (value is not JsonObject legacy) continue;
+            var alias = legacy["model"]?.GetValue<string>();
+            var canonical = legacy["canonicalModel"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(alias) || string.IsNullOrWhiteSpace(canonical) ||
+                !modelProviders.TryGetValue(canonical, out var provider)) continue;
+            managedModels.Add(alias);
+            managedProviderModels[provider].Add(alias);
+        }
         sourceStamp = GetSourceStamp();
     }
 
@@ -33,22 +58,29 @@ internal sealed class LiveModelCatalog
     {
         parameters ??= new JsonObject();
         // Do not guess the meaning of a future protocol option.
-        if (parameters.Any(p => p.Key is not ("cursor" or "limit" or "includeHidden")))
+        if (parameters.Any(p => p.Key is not ("cursor" or "limit" or "includeHidden" or "modelProvider")))
             return await callUpstream("model/list", parameters).ConfigureAwait(false);
         bool includeHidden;
         int limit;
         string? cursor;
+        string? modelProvider;
         try
         {
             includeHidden = parameters["includeHidden"]?.GetValue<bool>() ?? false;
             limit = parameters["limit"]?.GetValue<int>() ?? 100;
             cursor = parameters["cursor"]?.GetValue<string>();
+            modelProvider = parameters["modelProvider"]?.GetValue<string>();
             if (limit < 1) throw new InvalidOperationException();
         }
         catch (Exception ex) when (ex is InvalidOperationException or FormatException or OverflowException)
         {
             throw new RpcException(-32602, "Invalid model list parameters.");
         }
+        // Only serve unscoped listings, official OpenAI listings, and active AICLI
+        // managed providers. Unknown or unconfigured providers pass straight through
+        // so native Codex handles them or returns modelProviderNotConfigured.
+        if (modelProvider is not null && modelProvider != "openai" && !managedProviderModels.ContainsKey(modelProvider))
+            return await callUpstream("model/list", parameters).ConfigureAwait(false);
 
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -56,12 +88,26 @@ internal sealed class LiveModelCatalog
             if (cursor is not null)
             {
                 var parts = cursor.Split(':');
-                if (parts.Length != 4 || parts[0] != "aicli-models-v1" ||
-                    !snapshots.TryGetValue(parts[1], out var saved) ||
-                    parts[2] != (includeHidden ? "1" : "0") ||
-                    !int.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out var offset))
-                    throw new RpcException(-32602, "Model list cursor is invalid or expired; request the first page again.");
-                return Page(saved, includeHidden, offset, limit);
+                Snapshot? saved;
+                int offset;
+                if (modelProvider is null)
+                {
+                    if (parts.Length != 4 || parts[0] != "aicli-models-v1" ||
+                        !snapshots.TryGetValue(parts[1], out saved) ||
+                        parts[2] != (includeHidden ? "1" : "0") ||
+                        !int.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out offset))
+                        throw new RpcException(-32602, "Model list cursor is invalid or expired; request the first page again.");
+                }
+                else
+                {
+                    if (parts.Length != 5 || parts[0] != "aicli-models-v2" ||
+                        !snapshots.TryGetValue(parts[1], out saved) ||
+                        parts[2] != (includeHidden ? "1" : "0") ||
+                        parts[3] != ScopeKey(modelProvider) ||
+                        !int.TryParse(parts[4], NumberStyles.None, CultureInfo.InvariantCulture, out offset))
+                        throw new RpcException(-32602, "Model list cursor is invalid or expired; request the first page again.");
+                }
+                return Page(saved, includeHidden, modelProvider, offset, limit);
             }
 
             // Startup has already obtained the official catalog. Ask the running
@@ -73,7 +119,7 @@ internal sealed class LiveModelCatalog
             // off the request path. The token belongs to the bridge, not one menu request.
             if (refreshing is not { IsCompleted: false } && (DateTimeOffset.UtcNow >= refreshAfter || GetSourceStamp() != sourceStamp))
                 refreshing = Task.Run(() => PublishRefreshAsync(cancellationToken));
-            return Page(current, includeHidden, 0, limit);
+            return Page(current, includeHidden, modelProvider, 0, limit);
         }
         finally { gate.Release(); }
     }
@@ -160,17 +206,49 @@ internal sealed class LiveModelCatalog
         return snapshot;
     }
 
-    private static JsonObject Page(Snapshot snapshot, bool includeHidden, int offset, int limit)
+    private static string ScopeKey(string modelProvider) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(modelProvider))).ToLowerInvariant()[..16];
+
+    private static string ModelId(JsonObject model) =>
+        model["model"]?.GetValue<string>() ?? model["id"]?.GetValue<string>() ?? "";
+
+    private JsonObject Page(Snapshot snapshot, bool includeHidden, string? modelProvider, int offset, int limit)
     {
-        var rows = snapshot.Models.Where(m => includeHidden || m["hidden"]?.GetValue<bool>() != true).ToArray();
+        IEnumerable<JsonObject> scoped = snapshot.Models;
+        if (modelProvider == "openai")
+            scoped = scoped.Where(m => !managedModels.Contains(ModelId(m)));
+        else if (modelProvider is not null && managedProviderModels.TryGetValue(modelProvider, out var allowed))
+            scoped = scoped.Where(m => allowed.Contains(ModelId(m)));
+
+        var rows = scoped.Where(m => includeHidden || m["hidden"]?.GetValue<bool>() != true).ToArray();
         if (offset < 0 || offset > rows.Length)
             throw new RpcException(-32602, "Model list cursor offset is invalid.");
+
+        // A provider-scoped slice excludes the global OpenAI default; mark its first
+        // visible model as default so Desktop lookups expecting a default still resolve.
+        var fallbackDefaultIndex = -1;
+        if (modelProvider is not null && rows.Length > 0 && !rows.Any(m => m["isDefault"]?.GetValue<bool>() == true))
+        {
+            fallbackDefaultIndex = Array.FindIndex(rows, m => m["hidden"]?.GetValue<bool>() != true);
+            if (fallbackDefaultIndex < 0) fallbackDefaultIndex = 0;
+        }
+
         var take = Math.Min(limit, rows.Length - offset);
         var result = (JsonObject)snapshot.Result.DeepClone();
-        result["data"] = new JsonArray(rows.Skip(offset).Take(take).Select(m => m.DeepClone()).ToArray());
+        var data = new JsonArray();
+        for (var i = offset; i < offset + take; i++)
+        {
+            var clone = (JsonObject)rows[i].DeepClone();
+            if (i == fallbackDefaultIndex) clone["isDefault"] = true;
+            data.Add(clone);
+        }
+        result["data"] = data;
         var next = offset + take;
         result["nextCursor"] = next < rows.Length
-            ? $"aicli-models-v1:{snapshot.Id}:{(includeHidden ? "1" : "0")}:{next}" : null;
+            ? (modelProvider is null
+                ? $"aicli-models-v1:{snapshot.Id}:{(includeHidden ? "1" : "0")}:{next}"
+                : $"aicli-models-v2:{snapshot.Id}:{(includeHidden ? "1" : "0")}:{ScopeKey(modelProvider)}:{next}")
+            : null;
         return new JsonObject { ["result"] = result };
     }
 

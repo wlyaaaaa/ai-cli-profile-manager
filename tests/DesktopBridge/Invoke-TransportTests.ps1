@@ -348,6 +348,23 @@ $testContainer = {
                 $visible.result.data.id | Should -Not -Contain 'official-hidden'
                 $visible.result.data.id | Should -Contain 'local-model'
 
+                # Provider-scoped model/list serves managed providers and official openai without hitting unconfigured upstream errors.
+                Write-BridgeLine $process '{"id":"scoped-managed","method":"model/list","params":{"modelProvider":"aicli_desktop_local","includeHidden":true,"limit":100}}'
+                $scopedManaged = Read-BridgeLine $process | ConvertFrom-Json
+                @($scopedManaged.result.data).Count | Should -Be 1
+                $scopedManaged.result.data[0].id | Should -Be 'local-model'
+                $scopedManaged.result.data[0].isDefault | Should -BeTrue
+
+                Write-BridgeLine $process '{"id":"scoped-openai","method":"model/list","params":{"modelProvider":"openai","includeHidden":true,"limit":100}}'
+                $scopedOpenAi = Read-BridgeLine $process | ConvertFrom-Json
+                $scopedOpenAi.result.data.id | Should -Contain 'official-after'
+                $scopedOpenAi.result.data.id | Should -Contain 'official-hidden'
+                $scopedOpenAi.result.data.id | Should -Not -Contain 'local-model'
+
+                Write-BridgeLine $process '{"id":"scoped-unknown","method":"model/list","params":{"modelProvider":"missing_provider","includeHidden":true,"limit":100}}'
+                $scopedUnknown = Read-BridgeLine $process | ConvertFrom-Json
+                $scopedUnknown.error.code | Should -Be -32600
+
                 # Collision and corrupt/empty discovery preserve the last complete generation.
                 foreach ($bad in @('collision', 'empty', 'corrupt')) {
                     if ($bad -eq 'corrupt') { $json = '{bad-json' }
