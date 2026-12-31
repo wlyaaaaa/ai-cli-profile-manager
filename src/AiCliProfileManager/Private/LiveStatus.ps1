@@ -111,7 +111,7 @@ function Update-AiCliLiveStatus {
     })
     $profiles = $profileNames.Count
     $localRows = @($rows | Where-Object { $_.profile -in $profileNames })
-    $displayTime = { param($t,$format='MM-dd HH:mm') [DateTimeOffset]::Parse($t).ToOffset([TimeSpan]::FromHours(8)).ToString($format) }
+    $displayTime = { param($t,$format='yyyy-MM-dd HH:mm') [DateTimeOffset]::Parse($t).ToOffset([TimeSpan]::FromHours(8)).ToString($format) }
     $latestAgentTime = if ($agents.Count) { & $displayTime $agents[0].at }
     $latestAgentSameVersion = $agents.Count -gt 0 -and $agents[0].version -eq $version
     $metrics = [ordered]@{
@@ -122,8 +122,8 @@ function Update-AiCliLiveStatus {
         latest_agent = $(if ($agents.Count) { "$latestAgentTime；$(if ($latestAgentSameVersion) { '同版本，身份有效性未复核' } else { '旧版' })；$($agents[0].state_text)" } else { $null })
         tested7 = @($rows | Where-Object { $t = [DateTimeOffset]::Parse($_.at); $t -le $now -and $t -ge $now.AddDays(-7) }).Count
         tested30 = @($rows | Where-Object { $t = [DateTimeOffset]::Parse($_.at); $t -le $now -and $t -ge $now.AddDays(-30) }).Count
-        last_text_pass = $(if ($text.Count) { & $displayTime $text[0].at 'MM-dd HH:mm:ss' } else { $null })
-        last_agent_pass = $(if ($passed.Count) { & $displayTime $passed[0].at 'MM-dd HH:mm:ss' } else { $null })
+        last_text_pass = $(if ($text.Count) { & $displayTime $text[0].at 'yyyy-MM-dd HH:mm:ss' } else { $null })
+        last_agent_pass = $(if ($passed.Count) { & $displayTime $passed[0].at 'yyyy-MM-dd HH:mm:ss' } else { $null })
         bridge_installed = $null
     }
     if ($agents.Count) {
@@ -146,7 +146,7 @@ function Update-AiCliLiveStatus {
     $bridgePath = Join-Path $paths.LocalRoot 'desktop/state.json'
     if (Test-Path -LiteralPath $bridgePath) {
         $bridge = Get-Content -LiteralPath $bridgePath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
-        $metrics.bridge_installed = & $displayTime $bridge.updatedUtc 'MM-dd HH:mm:ss'
+        $metrics.bridge_installed = & $displayTime $bridge.updatedUtc 'yyyy-MM-dd HH:mm:ss'
         if ($bridge.executable -and (Test-Path -LiteralPath $bridge.executable -PathType Leaf)) {
             $exe = Get-Item -LiteralPath $bridge.executable
             $running = @(Get-Process -Name $exe.BaseName -ErrorAction SilentlyContinue | Where-Object Path -eq $exe.FullName)

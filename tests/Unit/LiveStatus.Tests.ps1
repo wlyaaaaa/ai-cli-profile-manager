@@ -75,4 +75,28 @@
             } finally { Set-AiCliDataRootOverride $null }
         }
     }
+    It 'preserves four-digit year in live display timestamps across year boundaries' {
+        InModuleScope AiCliProfileManager -Parameters @{ Root = $TestDrive; Repo = $script:repo } {
+            param($Root,$Repo)
+            Set-AiCliDataRootOverride $Root
+            try {
+                $paths = Get-AiCliAppPaths
+                $old = @{ level='agent'; result='pass'; agentPass=$true; textPass=$true; timestampUtc='2026-09-16T04:15:30Z'; productVersion='0.0.1' }
+                $next = @{ level='agent'; result='pass'; agentPass=$true; textPass=$true; timestampUtc='2027-01-02T01:02:03Z'; productVersion=Get-AiCliVersion }
+                Write-AiCliJsonFile $paths.SettingsFile @{ verification=@{ oldRun=$old; newRun=$next } }
+                $bridgeDir = Join-Path $paths.LocalRoot 'desktop'
+                $null = New-Item -ItemType Directory -Path $bridgeDir -Force
+                Write-AiCliJsonFile (Join-Path $bridgeDir 'state.json') @{ updatedUtc='2027-01-02T02:03:04Z'; executable=$null }
+                Update-AiCliLiveStatus -SourceRoot $Repo -InstalledRoot "$Repo/src/AiCliProfileManager"
+                $metrics = (Get-Content "$($paths.LocalRoot)/live.json" -Raw | ConvertFrom-Json).metrics
+                $metrics.latest_test | Should -BeLike '2027-01-02 09:02；*'
+                $metrics.latest_agent | Should -BeLike '2027-01-02 09:02；*'
+                $metrics.latest_agent_short_text | Should -Be '2027-01-02 09:02'
+                $metrics.last_text_pass | Should -Be '2027-01-02 09:02:03'
+                $metrics.last_agent_pass | Should -Be '2027-01-02 09:02:03'
+                $metrics.bridge_installed | Should -Be '2027-01-02 10:03:04'
+                ([string]::CompareOrdinal('2026-09-16 12:15', $metrics.latest_agent_short_text)) | Should -BeLessThan 0
+            } finally { Set-AiCliDataRootOverride $null }
+        }
+    }
 }
